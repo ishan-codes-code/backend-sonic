@@ -33,6 +33,17 @@ export const LOCAL_SETUP_REQUIRED_KEYS = [
   'LASTFM_API_KEY',
 ] as const;
 
+/** R2 credentials, worker stream URL, and playback secret managed by the
+ * admin storage settings alongside STORAGE_MODE. */
+export const STORAGE_SETTINGS_KEYS = [
+  'R2_ACCOUNT_ID',
+  'R2_ACCESS_KEY',
+  'R2_SECRET_KEY',
+  'R2_BUCKET',
+  'WORKER_STREAM_URL',
+  'JWT_PLAYBACK_SECRET',
+] as const;
+
 /** Backwards-compatible alias: the default (r2) required keys. */
 export const SETUP_REQUIRED_KEYS = R2_SETUP_REQUIRED_KEYS;
 
@@ -95,6 +106,38 @@ export function isKeyConfigured(
   key: string,
 ): boolean {
   return !isValueMissing(getEffectiveValue(values, key));
+}
+
+/**
+ * True when switching to r2 must explicitly provide JWT_PLAYBACK_SECRET: any
+ * R2 credential or the worker stream URL is unconfigured, so a locally
+ * generated secret (which won't match the user's Cloudflare worker) must not
+ * be silently kept. False when the secret is environment-locked, since it
+ * cannot be provided through the API then. R2_ACCOUNT_ID keeps the
+ * CLOUDFLARE_ACCOUNT_ID fallback.
+ */
+export function isPlaybackSecretRequired(
+  values: SetupConfigValues,
+  envLockedKeys: readonly string[],
+): boolean {
+  if (envLockedKeys.includes('JWT_PLAYBACK_SECRET')) return false;
+  return (
+    !isKeyConfigured(values, 'R2_ACCOUNT_ID') ||
+    !isKeyConfigured(values, 'R2_ACCESS_KEY') ||
+    !isKeyConfigured(values, 'R2_SECRET_KEY') ||
+    !isKeyConfigured(values, 'R2_BUCKET') ||
+    !isKeyConfigured(values, 'WORKER_STREAM_URL')
+  );
+}
+
+/** Names (never values) of the required keys missing for a storage mode. */
+export function findMissingRequiredKeys(
+  values: SetupConfigValues,
+  mode: StorageMode,
+): string[] {
+  return getRequiredKeysForMode(mode).filter(
+    (key) => !isKeyConfigured(values, key),
+  );
 }
 
 /** Remove trailing slashes so stream URLs never contain "//". */

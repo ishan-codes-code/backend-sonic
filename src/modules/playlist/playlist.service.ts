@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -25,6 +26,7 @@ import {
   ProcessJobData,
   SongJobsService,
 } from '../song/song-jobs.service';
+import { R2Service } from '../../infrastructure/r2/r2.service';
 import { localSongFileExists } from '../../infrastructure/storage/local-storage';
 import { normalizeString } from '../../shared/utils/string.utils';
 
@@ -41,6 +43,7 @@ export class PlaylistService {
     private readonly playlistRepository: PlaylistRepository,
     private readonly playbackSessionService: PlaybackSessionService,
     private readonly songJobsService: SongJobsService,
+    private readonly r2Service: R2Service,
     private readonly configService: ConfigService,
   ) {}
 
@@ -160,10 +163,11 @@ export class PlaylistService {
   }
 
   /**
-   * Fetch a playlist with its tracks. The cache stores song metadata only;
-   * stream URLs are built per request from `apiBaseUrl` (local mode) so one
-   * client's address is never served to another. `apiBaseUrl` is ignored in
-   * r2 mode.
+   * Fetch a playlist with its tracks. The cache stores song metadata only
+   * (entries); track availability is re-checked per request against storage,
+   * so a missing file is retried on every load. Stream URLs are built per
+   * request from `apiBaseUrl` (local mode) so one client's address is never
+   * served to another. `apiBaseUrl` is ignored in r2 mode.
    */
   async getPlaylistWithSongs(
     userId: string,
@@ -257,7 +261,7 @@ export class PlaylistService {
         this.playlistCache.set(playlistId, playlistData);
       }
 
-      const tracks = await this.buildTracks(playlistData.entries, apiBaseUrl);
+      const tracks = await this.buildTracks(playlistData.entries ?? [], apiBaseUrl);
 
       const playbackToken =
         await this.playbackSessionService.getOrCreatePlaybackToken(
@@ -290,31 +294,62 @@ export class PlaylistService {
   }
 
   /**
-   * Build per-request track DTOs. In local mode a track whose ~/songs file is
+   * Build per-request track DTOs. Local mode checks the ~/songs file per
+   * track (no R2 calls); R2 mode uses one complete paginated prefix listing
+   * for the whole playlist (no HeadObject per track). A track whose file is
    * missing starts a new download and is returned with an empty streamUrl
-   * plus the jobId to poll, instead of a broken URL.
+   * plus the jobId to poll. If the R2 listing fails, no downloads are
+   * started and a 503 is thrown. An empty playlist makes no storage calls.
    */
   private async buildTracks(
     entries: Array<{ song: any; position: number }>,
     apiBaseUrl?: string,
   ) {
+    if (entries.length === 0) {
+      return [];
+    }
+
     const local = this.isLocalMode();
+    let existingKeys = new Set<string>();
+    if (!local) {
+      try {
+        existingKeys = await this.r2Service.listAllKeys('songs/');
+      } catch (err) {
+        this.logger.error(
+          'Storage listing failed for playlist load',
+          err instanceof Error ? err.message : err,
+        );
+        throw new HttpException(
+          'Storage is temporarily unavailable. Please try again later.',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+    }
+
     const tracks: any[] = [];
     for (const entry of entries) {
-      if (local && !localSongFileExists(entry.song.r2Key)) {
+      const r2Key = entry.song?.r2Key;
+      const exists = local
+        ? !!r2Key && localSongFileExists(r2Key)
+        : !!r2Key && existingKeys.has(r2Key);
+      if (!exists) {
         this.logger.log(
-          `Local file missing for youtubeId=${entry.song.youtubeId}; starting a new download.`,
+          `Storage file missing for youtubeId=${entry.song?.youtubeId}; starting a new download.`,
         );
-        try {
-          await this.songJobsService.createProcessJob(
-            this.rebuildJobData(entry.song),
-          );
-        } catch (error) {
-          this.logger.warn(
-            `Re-download trigger failed for youtubeId=${entry.song.youtubeId}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
+        // A playlist load always retries: clear any old failure first.
+        if (entry.song?.youtubeId) {
+          this.songJobsService.clearFailure(entry.song.youtubeId);
+          try {
+            await this.songJobsService.createProcessJob(
+              this.rebuildJobData(entry.song),
+            );
+          } catch (error) {
+            this.logger.warn(
+              `Re-download trigger failed for youtubeId=${entry.song.youtubeId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
         }
         tracks.push({
           ...toSongDto(entry.song, apiBaseUrl),

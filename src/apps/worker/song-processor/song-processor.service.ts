@@ -82,12 +82,17 @@ export class SongProcessorService {
     return Math.max(5, Math.min(600, totalRemainingSec));
   }
 
+  /** Clears a previous failure so a new POST /process can retry. */
+  clearFailure(youtubeId: string): void {
+    this.failedJobs.delete(youtubeId);
+  }
+
   async handle(data: ProcessJobData): Promise<{ status: 'active' | 'waiting'; retryAfter?: number }> {
     this.logger.log(`Received handle request for youtubeId=${data.youtubeId}`);
 
-    if (this.failedJobs.has(data.youtubeId)) {
-      throw new Error(`Previously failed youtubeId=${data.youtubeId}`);
-    }
+    // A new POST /process always retries: clear any old failure first.
+    // GET /status still reports failed until this point.
+    this.failedJobs.delete(data.youtubeId);
 
     const existing = this.queue.find((item) => item.data.youtubeId === data.youtubeId);
     if (existing) {
@@ -247,17 +252,20 @@ export class SongProcessorService {
   private async processJob(data: ProcessJobData): Promise<void> {
     const { youtubeId } = data;
 
-    // Step 1: Check if song already has an r2Key (may have been processed already)
+    // Step 1: A DB row alone never means ready. Only skip when the file
+    // actually exists in storage. A storage-check failure throws and starts
+    // no download.
     let song = await this.songCatalogService.findByYoutubeId(youtubeId);
 
     if (song?.r2Key) {
-      const streamUrl = await this.songStreamService.tryGetStreamUrl(
-        song.r2Key,
-      );
-      if (streamUrl) {
+      const exists = await this.songStreamService.songFileExists(song.r2Key);
+      if (exists) {
         this.logger.log(`Song already available for youtubeId=${youtubeId}`);
         return;
       }
+      this.logger.log(
+        `Storage file missing for youtubeId=${youtubeId}; downloading again.`,
+      );
     }
 
     // Step 2: Download audio and upload to R2
@@ -312,10 +320,10 @@ export class SongProcessorService {
       );
     }
 
-    const streamUrl = await this.songStreamService.tryGetStreamUrl(song.r2Key!);
+    const exists = await this.songStreamService.songFileExists(song.r2Key!);
 
-    if (!streamUrl) {
-      throw new Error(`Failed to generate stream URL for r2Key=${song.r2Key}`);
+    if (!exists) {
+      throw new Error(`Storage file missing after upload for r2Key=${song.r2Key}`);
     }
 
     this.logger.log(

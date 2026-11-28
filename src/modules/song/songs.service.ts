@@ -1,5 +1,4 @@
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { PlaySongDto } from './dto/song.dto';
 import { PlayResponseDto, ResolvedPlayableSong, Song, toSongDto } from './dto/play-response.dto';
 import { SongCatalogService } from './song-catalog.service';
@@ -10,7 +9,6 @@ import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ArtistService } from './artist.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
-import { localSongFileExists } from '../../infrastructure/storage/local-storage';
 
 @Injectable()
 export class SongsService {
@@ -22,7 +20,6 @@ export class SongsService {
     private readonly songStreamService: SongStreamService,
     private readonly youtubeResolverService: YoutubeResolverService,
     private readonly artistService: ArtistService,
-    private readonly configService: ConfigService,
   ) { }
 
 
@@ -55,6 +52,8 @@ export class SongsService {
 
     // ── CASE 3: Newly resolved from YouTube ─────────────────────────────────
     if (resolved.type === 'resolved') {
+      // A new play request always retries: clear any old failure first.
+      this.songJobsService.clearFailure(resolved.data.youtubeId);
       const job = await this.songJobsService.createProcessJob(resolved.data);
       return { type: 'job', jobId: job.youtubeId };
     }
@@ -70,28 +69,45 @@ export class SongsService {
     this.songJobsService.handleWorkerCallback(dto);
   }
 
-  private isLocalMode(): boolean {
-    return this.configService.get<string>('STORAGE_MODE') === 'local';
-  }
+  // ─── Private helpers ─────────────────────────────────────────────────────
 
   /**
-   * In local mode a database row alone never means ready: when the ~/songs
-   * file is missing, start a new download instead of returning a broken URL.
+   * A database row alone never means ready: the storage file must exist
+   * (~/songs file in local mode, R2 object otherwise), otherwise a new
+   * download is started and a job is returned. A storage check failure
+   * becomes a 503 and starts no download.
    */
   private async toReadyOrReDownload(
     song: Song,
     apiBaseUrl?: string,
   ): Promise<PlayResponseDto> {
-    if (this.isLocalMode() && !localSongFileExists(song.r2Key)) {
-      this.logger.log(
-        `Local file missing for youtubeId=${song.youtubeId}; starting a new download.`,
+    let exists: boolean;
+    try {
+      exists = await this.songStreamService.songFileExists(song.r2Key);
+    } catch (err) {
+      this.logger.error(
+        `Storage check failed for youtubeId=${song.youtubeId}`,
+        err instanceof Error ? err.message : err,
       );
-      const job = await this.songJobsService.createProcessJob(
-        this.rebuildJobData(song),
+      throw new HttpException(
+        'Storage is temporarily unavailable. Please try again later.',
+        HttpStatus.SERVICE_UNAVAILABLE,
       );
-      return { type: 'job', jobId: job.youtubeId };
     }
-    return { type: 'ready', song: toSongDto(song, apiBaseUrl) };
+
+    if (exists) {
+      return { type: 'ready', song: toSongDto(song, apiBaseUrl) };
+    }
+
+    this.logger.log(
+      `Storage file missing for youtubeId=${song.youtubeId}; starting a new download.`,
+    );
+    // A new play request always retries: clear any old failure first.
+    this.songJobsService.clearFailure(song.youtubeId);
+    const job = await this.songJobsService.createProcessJob(
+      this.rebuildJobData(song),
+    );
+    return { type: 'job', jobId: job.youtubeId };
   }
 
   /** Rebuild worker job data from a stored song row for re-downloads. */
@@ -109,8 +125,6 @@ export class SongsService {
       lastfmId: song.lastfmId ?? undefined,
     };
   }
-
-  // ─── Private helpers ─────────────────────────────────────────────────────
 
   /**
    * Synchronizes metadata (IDs, images, names, artists) for an existing song record.
@@ -211,12 +225,6 @@ export class SongsService {
       await this.syncSongMetadata(existing, dto, normalizedTrackName);
       return { type: 'existing', song: existing };
     }
-
-    // 🛡️ Shield: Check if this specific query has failed before to save YouTube Quota
-    await this.songJobsService.checkFailedJobByNames(
-      normalizedTrackName,
-      normalizedArtistName,
-    );
 
     // 🛡️ Shield: Check if we have the resolved YouTube metadata cached in a busy job (saves 100 quota units)
     const cachedBusyJob = this.songJobsService.getBusyJobByNames(

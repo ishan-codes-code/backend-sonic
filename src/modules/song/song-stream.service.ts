@@ -60,20 +60,16 @@ export class SongStreamService implements OnModuleDestroy {
   }
 
   /**
-   * Best-effort stream availability probe used by job status and the worker
-   * dedup check. In local mode this checks the ~/songs file and makes no R2
-   * calls; the returned marker is truthiness-only and never served to clients
-   * (per-request absolute URLs come from toSongDto with the request base).
+   * Single shared storage-existence check used by play, job status and the
+   * worker. Local mode checks the ~/songs file (sync, never throws, no R2
+   * calls); R2 mode issues a HeadObject (true on success, false only on
+   * confirmed not-found, anything else rethrown). No caching.
    */
-  async tryGetStreamUrl(r2Key: string): Promise<string | null> {
+  async songFileExists(r2Key: string): Promise<boolean> {
     if (this.isLocalMode()) {
-      return localSongFileExists(r2Key) ? `local:${r2Key}` : null;
+      return localSongFileExists(r2Key);
     }
-    try {
-      return await this.r2Service.getSignedUrl(r2Key);
-    } catch {
-      return null;
-    }
+    return this.r2Service.fileExists(r2Key);
   }
 
   // ─── Internal helpers ───────────────────────────────────────────────────

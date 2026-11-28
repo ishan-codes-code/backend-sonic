@@ -16,6 +16,7 @@ import { DiscoveryModule } from '../../modules/discovery/discovery.module';
 import { ListeningModule } from '../../modules/listening/listening.module';
 import { HealthController } from './health.controller';
 import { SetupController } from './setup.controller';
+import { AdminStorageController } from './admin-storage.controller';
 
 @Module({
   imports: [
@@ -39,7 +40,12 @@ import { SetupController } from './setup.controller';
     DiscoveryModule,
     ListeningModule,
   ],
-  controllers: [AppController, HealthController, SetupController],
+  controllers: [
+    AppController,
+    HealthController,
+    SetupController,
+    AdminStorageController,
+  ],
   providers: [
     AppService,
     {
