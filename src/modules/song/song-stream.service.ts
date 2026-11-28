@@ -49,14 +49,6 @@ export class SongStreamService implements OnModuleDestroy {
     return this.getCachedOrFreshUrl(song.id, song.r2Key);
   }
 
-  async tryGetStreamUrl(r2Key: string): Promise<string | null> {
-    try {
-      return await this.r2Service.getSignedUrl(r2Key);
-    } catch {
-      return null;
-    }
-  }
-
   // ─── Internal helpers ───────────────────────────────────────────────────
 
   async getCachedOrFreshUrl(songId: string, r2Key: string): Promise<string> {

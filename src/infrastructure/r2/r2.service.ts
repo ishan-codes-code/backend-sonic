@@ -1,5 +1,7 @@
 import {
   GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -59,4 +61,65 @@ export class R2Service {
       throw new Error('Failed to generate signed URL');
     }
   }
+
+  /**
+   * Single shared storage-existence check. Takes an r2Key, contacts R2 with
+   * HeadObject (no caching, no signing). Returns true when the object exists,
+   * false only on confirmed not-found (404/NotFound). Any other error (auth,
+   * network, timeout, 5xx) is rethrown and must never become false.
+   */
+  async fileExists(key: string): Promise<boolean> {
+    try {
+      await this.s3.send(
+        new HeadObjectCommand({ Bucket: this.bucketName, Key: key }),
+      );
+      return true;
+    } catch (err: any) {
+      if (isR2NotFound(err)) return false;
+      throw err;
+    }
+  }
+
+  /**
+   * Lists every key under `prefix`, following all ListObjectsV2 continuation
+   * tokens. Returns the complete set or throws; a partial list is never
+   * returned as complete.
+   */
+  async listAllKeys(prefix: string): Promise<Set<string>> {
+    const keys = new Set<string>();
+    let continuationToken: string | undefined;
+
+    do {
+      const response = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      for (const obj of response.Contents ?? []) {
+        if (obj.Key) keys.add(obj.Key);
+      }
+
+      if (response.IsTruncated) {
+        if (!response.NextContinuationToken) {
+          throw new Error('R2 listing truncated without continuation token');
+        }
+        continuationToken = response.NextContinuationToken;
+      } else {
+        continuationToken = undefined;
+      }
+    } while (continuationToken);
+
+    return keys;
+  }
+}
+
+/** True only for confirmed R2 not-found responses (404 / NotFound). */
+function isR2NotFound(err: any): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err.$metadata?.httpStatusCode === 404) return true;
+  const code = err.Code ?? err.code ?? err.name;
+  return code === 'NotFound' || code === 'NoSuchKey' || code === 'NoSuchKeyException';
 }

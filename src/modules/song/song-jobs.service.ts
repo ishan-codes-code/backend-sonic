@@ -3,9 +3,10 @@ import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
 import { SongCatalogService } from './song-catalog.service';
-import { SongStreamService } from './song-stream.service';
-import { toSongDto } from './dto/play-response.dto';
+import { Song, toSongDto } from './dto/play-response.dto';
 import { WorkerCallbackDto } from './dto/song.dto';
+import { R2Service } from '../../infrastructure/r2/r2.service';
+import { normalizeString } from '../../shared/utils/string.utils';
 
 export interface ProcessJobData {
   youtubeId: string;
@@ -27,8 +28,6 @@ export interface ProcessJobData {
 export class SongJobsService {
   private readonly logger = new Logger(SongJobsService.name);
   private readonly failedJobsById = new Set<string>();
-  private readonly failedJobKeys = new Set<string>();
-  private readonly pendingJobKeys = new Map<string, string>();
   private readonly pendingJobs = new Map<string, ProcessJobData>();
   private readonly busyJobs = new Map<
     string,
@@ -44,11 +43,14 @@ export class SongJobsService {
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
     private readonly songCatalogService: SongCatalogService,
-    private readonly songStreamService: SongStreamService,
+    private readonly r2Service: R2Service,
   ) { }
 
   async createProcessJob(data: ProcessJobData) {
-    if (this.pendingJobs.has(data.youtubeId)) {
+    if (
+      this.pendingJobs.has(data.youtubeId) ||
+      this.busyJobs.has(data.youtubeId)
+    ) {
       return { youtubeId: data.youtubeId };
     }
 
@@ -63,26 +65,20 @@ export class SongJobsService {
       throw new Error('WORKER_URL and WORKER_SECRET must be configured');
     }
 
-    const normalizedKey = this.getJobKey(
-      data.normalizedTrackName,
-      data.normalizedArtistName,
-    );
-
-    if (
-      this.failedJobsById.has(data.youtubeId) ||
-      this.failedJobKeys.has(normalizedKey)
-    ) {
+    if (this.failedJobsById.has(data.youtubeId)) {
       throw new HttpException(
         `This video previously failed processing: ${data.youtubeId}`,
         HttpStatus.BAD_REQUEST,
       );
     }
 
-    if (this.pendingJobs.has(data.youtubeId)) {
+    if (
+      this.pendingJobs.has(data.youtubeId) ||
+      this.busyJobs.has(data.youtubeId)
+    ) {
       return { youtubeId: data.youtubeId };
     }
 
-    this.pendingJobKeys.set(data.youtubeId, normalizedKey);
     this.pendingJobs.set(data.youtubeId, data);
 
     // Resolve the callback URL so the worker can notify the API when the job is done.
@@ -126,7 +122,6 @@ export class SongJobsService {
             workerFetchStatus: false, // throttled immediately for the initial wait duration
           });
           this.pendingJobs.delete(data.youtubeId);
-          this.pendingJobKeys.delete(data.youtubeId);
         } else {
           // If we couldn't even reach the worker or hit a hard error, clean up so the client doesn't wait forever.
           this.markFailedJob(data.youtubeId);
@@ -134,6 +129,16 @@ export class SongJobsService {
       });
 
     return { youtubeId: data.youtubeId };
+  }
+
+  /**
+   * Clears a previous failure so a new play request or playlist load can
+   * retry. Also drops any stale busy entry for the same video so the retry
+   * starts fresh. Never called from job-status polling.
+   */
+  clearFailure(youtubeId: string): void {
+    this.failedJobsById.delete(youtubeId);
+    this.busyJobs.delete(youtubeId);
   }
 
   /**
@@ -162,10 +167,13 @@ export class SongJobsService {
   handleWorkerCallback(dto: WorkerCallbackDto): void {
     const { youtubeId, status, error } = dto;
 
+    const wasPending = this.pendingJobs.has(youtubeId);
+    const wasBusy = this.busyJobs.has(youtubeId);
+
     // Safety cleanup: delete from busyJobs if the webhook successfully arrived early
     this.busyJobs.delete(youtubeId);
 
-    if (!this.pendingJobs.has(youtubeId)) {
+    if (!wasPending && !wasBusy) {
       this.logger.warn(
         `Received worker callback for unknown/already-resolved job youtubeId=${youtubeId}`,
       );
@@ -174,7 +182,7 @@ export class SongJobsService {
 
     if (status === 'completed') {
       this.logger.log(`Worker callback: job COMPLETED for youtubeId=${youtubeId}`);
-      this.markCompletedJob(youtubeId);
+      if (wasPending) this.markCompletedJob(youtubeId);
     } else {
       this.logger.error(
         `Worker callback: job FAILED for youtubeId=${youtubeId} — ${error ?? 'unknown error'}`,
@@ -253,11 +261,6 @@ export class SongJobsService {
                 const cachedData = busyInfo.data;
                 if (cachedData && !this.pendingJobs.has(youtubeId)) {
                   this.pendingJobs.set(youtubeId, cachedData);
-                  const normalizedKey = this.getJobKey(
-                    cachedData.normalizedTrackName,
-                    cachedData.normalizedArtistName,
-                  );
-                  this.pendingJobKeys.set(youtubeId, normalizedKey);
                 }
 
                 return {
@@ -302,43 +305,70 @@ export class SongJobsService {
     }
 
     // ── 3. Not in memory: job was completed (webhook fired & cleaned up)
-    //       or this is an unknown ID. Check DB as the final source of truth. ──
+    //       or this is an unknown ID. A DB row alone never means ready: the
+    //       storage file must exist, otherwise a new download is started. ──
     const song = await this.songCatalogService.findByYoutubeId(youtubeId);
     if (song?.r2Key) {
-      const streamUrl = await this.songStreamService.tryGetStreamUrl(song.r2Key);
-      if (streamUrl) {
+      let exists: boolean;
+      try {
+        exists = await this.r2Service.fileExists(song.r2Key);
+      } catch (err) {
+        this.logger.error(
+          `Storage check failed for youtubeId=${youtubeId}`,
+          err instanceof Error ? err.message : err,
+        );
+        throw new HttpException(
+          'Storage is temporarily unavailable. Please try again later.',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      if (exists) {
         return { status: 'completed', song: toSongDto(song) };
       }
+      // The row exists but the file is gone: start a new download instead
+      // of returning a broken URL. Polling never clears failures: if this
+      // video previously failed, triggerWorker throws and we stay failed.
+      this.logger.log(
+        `Storage file missing for youtubeId=${youtubeId}; starting a new download.`,
+      );
+      try {
+        await this.createProcessJob(this.rebuildJobData(song));
+      } catch (error) {
+        if (error instanceof HttpException) {
+          return { status: 'failed', song: null };
+        }
+        throw error;
+      }
+      return { status: 'active', song: null };
     }
 
     return { status: 'not_found', song: null };
   }
 
-  async checkFailedJobByNames(track: string, artist: string) {
-    const normalizedKey = this.getJobKey(track, artist);
-
-    if (this.failedJobKeys.has(normalizedKey)) {
-      throw new HttpException(
-        `Previous attempt for "${track}" by "${artist}" failed`,
-        HttpStatus.BAD_REQUEST,
-      );
-    }
+  /** Rebuild worker job data from a stored song row for re-downloads. */
+  private rebuildJobData(song: Song): ProcessJobData {
+    const artistName = (song.artists ?? []).map((a) => a.name).join(', ');
+    return {
+      youtubeId: song.youtubeId,
+      trackName: song.trackName,
+      artistName,
+      normalizedTrackName: song.normalizedTrackName,
+      normalizedArtistName: normalizeString(artistName),
+      youtubeTitle: song.youtubeTitle ?? song.trackName,
+      image: song.image ?? null,
+      externalId: song.externalId ?? undefined,
+      lastfmId: song.lastfmId ?? undefined,
+    };
   }
 
   private markFailedJob(youtubeId: string) {
     this.failedJobsById.add(youtubeId);
     this.pendingJobs.delete(youtubeId);
-
-    const pendingKey = this.pendingJobKeys.get(youtubeId);
-    if (pendingKey) {
-      this.failedJobKeys.add(pendingKey);
-      this.pendingJobKeys.delete(youtubeId);
-    }
+    this.busyJobs.delete(youtubeId);
   }
 
   private markCompletedJob(youtubeId: string) {
     this.pendingJobs.delete(youtubeId);
-    this.pendingJobKeys.delete(youtubeId);
   }
 
   private getJobKey(track: string, artist: string) {

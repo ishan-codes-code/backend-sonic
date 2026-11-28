@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Get,
@@ -43,9 +42,9 @@ export class WorkerController {
 
     const existingStatus = this.songProcessorService.getQueueStatus(data.youtubeId);
     if (existingStatus.status === 'failed') {
-      throw new BadRequestException(
-        `This video previously failed processing: ${data.youtubeId}`,
-      );
+      // A new POST /process always retries: clear the old failure and queue
+      // the job again. GET /status keeps reporting failed until this point.
+      this.songProcessorService.clearFailure(data.youtubeId);
     }
 
     if (existingStatus.status === 'active') {

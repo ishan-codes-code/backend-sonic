@@ -4,10 +4,10 @@ import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
 import { SongCatalogService } from '../../../modules/song/song-catalog.service';
 import { SongFilesService } from '../../../modules/song/song-files.service';
-import { SongStreamService } from '../../../modules/song/song-stream.service';
 import { ProcessJobData } from '../../../modules/song/song-jobs.service';
 import { ArtistService } from '../../../modules/song/artist.service';
 import { splitArtists } from '../../../shared/utils/artist.utils';
+import { R2Service } from '../../../infrastructure/r2/r2.service';
 
 export interface QueueItem {
   data: ProcessJobData;
@@ -25,10 +25,10 @@ export class SongProcessorService {
   constructor(
     private readonly songFilesService: SongFilesService,
     private readonly songCatalogService: SongCatalogService,
-    private readonly songStreamService: SongStreamService,
     private readonly artistService: ArtistService,
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
+    private readonly r2Service: R2Service,
   ) { }
 
   getRetryAfterForJob(youtubeId: string): number {
@@ -53,12 +53,17 @@ export class SongProcessorService {
     return Math.max(5, Math.min(600, totalRemainingSec));
   }
 
+  /** Clears a previous failure so a new POST /process can retry. */
+  clearFailure(youtubeId: string): void {
+    this.failedJobs.delete(youtubeId);
+  }
+
   async handle(data: ProcessJobData): Promise<{ status: 'active' | 'waiting'; retryAfter?: number }> {
     this.logger.log(`Received handle request for youtubeId=${data.youtubeId}`);
 
-    if (this.failedJobs.has(data.youtubeId)) {
-      throw new Error(`Previously failed youtubeId=${data.youtubeId}`);
-    }
+    // A new POST /process always retries: clear any old failure first.
+    // GET /status still reports failed until this point.
+    this.failedJobs.delete(data.youtubeId);
 
     const existing = this.queue.find((item) => item.data.youtubeId === data.youtubeId);
     if (existing) {
@@ -218,68 +223,85 @@ export class SongProcessorService {
   private async processJob(data: ProcessJobData): Promise<void> {
     const { youtubeId } = data;
 
-    // Step 1: Check if song already has an r2Key (may have been processed already)
-    let song = await this.songCatalogService.findByYoutubeId(youtubeId);
+    // Step 1: A DB row alone never means ready. Only skip when the file
+    // actually exists in storage. A storage-check failure throws and starts
+    // no download.
+    const song = await this.songCatalogService.findByYoutubeId(youtubeId);
 
     if (song?.r2Key) {
-      const streamUrl = await this.songStreamService.tryGetStreamUrl(
-        song.r2Key,
-      );
-      if (streamUrl) {
+      const exists = await this.r2Service.fileExists(song.r2Key);
+      if (exists) {
         this.logger.log(`Song already available for youtubeId=${youtubeId}`);
         return;
       }
+      this.logger.log(
+        `Storage file missing for youtubeId=${youtubeId}; downloading again.`,
+      );
     }
 
     // Step 2: Download audio and upload to R2
     this.logger.log(`Downloading audio for youtubeId=${youtubeId}`);
     const result = await this.songFilesService.downloadAudio(youtubeId);
 
-    // Step 3: Create or update DB record
-    try {
-      song = await this.songCatalogService.create({
+    // Step 3: Reuse the existing DB row when present (keeps the same song id
+    // so playlists and history stay intact); otherwise create it.
+    let stored = song;
+    if (stored) {
+      stored = await this.songCatalogService.updateR2Key(
         youtubeId,
-        trackName: data.trackName,
-        normalizedTrackName: data.normalizedTrackName,
-        youtubeTitle: data.youtubeTitle,
-        image: data.image ?? null,
-        externalId: data.externalId ?? null,
-        lastfmId: data.lastfmId ?? null,
-        r2Key: result.r2Key,
-        duration: result.duration,
-      });
-    } catch (err: any) {
-      if (err.message?.includes('duplicate key value')) {
-        song = await this.songCatalogService.updateR2Key(
+        result.r2Key,
+        result.duration,
+      );
+    } else {
+      try {
+        stored = await this.songCatalogService.create({
           youtubeId,
-          result.r2Key,
-          result.duration,
-        );
-      } else {
-        throw err;
+          trackName: data.trackName,
+          normalizedTrackName: data.normalizedTrackName,
+          youtubeTitle: data.youtubeTitle,
+          image: data.image ?? null,
+          externalId: data.externalId ?? null,
+          lastfmId: data.lastfmId ?? null,
+          r2Key: result.r2Key,
+          duration: result.duration,
+        });
+      } catch (err: any) {
+        if (
+          err?.message?.includes('duplicate key value') ||
+          err?.code === '23505' ||
+          err?.cause?.code === '23505'
+        ) {
+          stored = await this.songCatalogService.updateR2Key(
+            youtubeId,
+            result.r2Key,
+            result.duration,
+          );
+        } else {
+          throw err;
+        }
       }
     }
 
     // Phase 4 Dual-Write: Link artists to the song in the new relational tables
-    if (song) {
+    if (stored) {
       const names = splitArtists(data.artistName);
-      await this.artistService.linkArtistsToSong(song.id, names);
+      await this.artistService.linkArtistsToSong(stored.id, names);
     }
 
-    if (!song) {
+    if (!stored) {
       throw new Error(
         `Song record not found after processing (youtubeId=${youtubeId})`,
       );
     }
 
-    const streamUrl = await this.songStreamService.tryGetStreamUrl(song.r2Key!);
+    const exists = await this.r2Service.fileExists(stored.r2Key!);
 
-    if (!streamUrl) {
-      throw new Error(`Failed to generate stream URL for r2Key=${song.r2Key}`);
+    if (!exists) {
+      throw new Error(`Storage file missing after upload for r2Key=${stored.r2Key}`);
     }
 
     this.logger.log(
-      `Song processing finished for youtubeId=${youtubeId} | songId=${song.id}`,
+      `Song processing finished for youtubeId=${youtubeId} | songId=${stored.id}`,
     );
   }
 }

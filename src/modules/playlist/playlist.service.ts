@@ -2,9 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { CreatePlaylistDto, UpdatePlaylistDto } from './dto/createPlaylist.dto';
@@ -19,11 +21,18 @@ import { PlaylistRepository } from './playlist.repository';
 import { getTableColumns } from 'drizzle-orm';
 import { toSongDto } from '../song/dto/play-response.dto';
 import { PlaybackSessionService } from '../playback-session/playback-session.service';
+import {
+  ProcessJobData,
+  SongJobsService,
+} from '../song/song-jobs.service';
+import { R2Service } from '../../infrastructure/r2/r2.service';
+import { normalizeString } from '../../shared/utils/string.utils';
 
 const MAX_PLAYLIST_CACHE_SIZE = 1000; // Strictly bound cache to 1000 active playlists in memory
 
 @Injectable()
 export class PlaylistService {
+  private readonly logger = new Logger(PlaylistService.name);
   private readonly playlistCache = new Map<string, any>();
 
   constructor(
@@ -31,6 +40,8 @@ export class PlaylistService {
     private readonly db: NeonHttpDatabase<typeof schema>,
     private readonly playlistRepository: PlaylistRepository,
     private readonly playbackSessionService: PlaybackSessionService,
+    private readonly songJobsService: SongJobsService,
+    private readonly r2Service: R2Service,
   ) {}
 
   async addPlaylist(userId: string, dto: CreatePlaylistDto) {
@@ -144,6 +155,11 @@ export class PlaylistService {
     }
   }
 
+  /**
+   * Fetch a playlist with its tracks. The cache stores song metadata only
+   * (entries); track availability is re-checked per request against storage,
+   * so a missing file is retried on every load.
+   */
   async getPlaylistWithSongs(
     userId: string,
     playlistId: string,
@@ -212,14 +228,13 @@ export class PlaylistService {
             name: playlist.user.name,
             email: playlist.user.email,
           },
-          tracks: playlist.songs.map((ps) => {
+          entries: playlist.songs.map((ps) => {
             const song = ps.song as any;
-            const songWithArtists = {
-              ...song,
-              artists: song.artists?.map((sa: any) => sa.artist) || [],
-            };
             return {
-              ...toSongDto(songWithArtists),
+              song: {
+                ...song,
+                artists: song.artists?.map((sa: any) => sa.artist) || [],
+              },
               position: ps.position,
             };
           }),
@@ -236,14 +251,21 @@ export class PlaylistService {
         this.playlistCache.set(playlistId, playlistData);
       }
 
+      const tracks = await this.buildTracks(playlistData.entries ?? []);
+
       const playbackToken =
         await this.playbackSessionService.getOrCreatePlaybackToken(
           userId,
           deviceId,
         );
 
+      const playlistFields = { ...playlistData };
+      delete playlistFields.entries;
+      // Backwards compat for any cached shape that still holds tracks.
+      delete playlistFields.tracks;
       return {
-        ...playlistData,
+        ...playlistFields,
+        tracks,
         playbackToken,
       };
     } catch (error: any) {
@@ -261,6 +283,82 @@ export class PlaylistService {
           throw new InternalServerErrorException('Failed to get playlist');
       }
     }
+  }
+
+  /**
+   * Build per-request track DTOs. One R2 listing for the whole playlist (no
+   * HeadObject per track); a track whose file is missing starts a new
+   * download and is returned with an empty streamUrl plus the jobId to poll.
+   * If the listing fails, no downloads are started and a 503 is thrown.
+   */
+  private async buildTracks(
+    entries: Array<{ song: any; position: number }>,
+  ) {
+    let existingKeys: Set<string>;
+    try {
+      existingKeys = await this.r2Service.listAllKeys('songs/');
+    } catch (err) {
+      this.logger.error(
+        'Storage listing failed for playlist load',
+        err instanceof Error ? err.message : err,
+      );
+      throw new HttpException(
+        'Storage is temporarily unavailable. Please try again later.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    const tracks: any[] = [];
+    for (const entry of entries) {
+      if (entry.song?.r2Key && existingKeys.has(entry.song.r2Key)) {
+        tracks.push({
+          ...toSongDto(entry.song),
+          position: entry.position,
+        });
+      } else {
+        this.logger.log(
+          `Storage file missing for youtubeId=${entry.song?.youtubeId}; starting a new download.`,
+        );
+        // A playlist load always retries: clear any old failure first.
+        if (entry.song?.youtubeId) {
+          this.songJobsService.clearFailure(entry.song.youtubeId);
+          try {
+            await this.songJobsService.createProcessJob(
+              this.rebuildJobData(entry.song),
+            );
+          } catch (error) {
+            this.logger.warn(
+              `Re-download trigger failed for youtubeId=${entry.song.youtubeId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+        tracks.push({
+          ...toSongDto(entry.song),
+          streamUrl: '',
+          jobId: entry.song.youtubeId,
+          position: entry.position,
+        });
+      }
+    }
+    return tracks;
+  }
+
+  /** Rebuild worker job data from a stored song row for re-downloads. */
+  private rebuildJobData(song: any): ProcessJobData {
+    const artistName = (song.artists ?? []).map((a: any) => a.name).join(', ');
+    return {
+      youtubeId: song.youtubeId,
+      trackName: song.trackName,
+      artistName,
+      normalizedTrackName: song.normalizedTrackName,
+      normalizedArtistName: normalizeString(artistName),
+      youtubeTitle: song.youtubeTitle ?? song.trackName,
+      image: song.image ?? null,
+      externalId: song.externalId ?? undefined,
+      lastfmId: song.lastfmId ?? undefined,
+    };
   }
 
   async addSongToPlaylist(userId: string, dto: AddSongToPlaylistDto) {
