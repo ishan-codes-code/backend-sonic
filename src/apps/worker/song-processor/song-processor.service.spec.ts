@@ -1,149 +1,340 @@
-import { of } from 'rxjs';
-import { SongProcessorService } from './song-processor.service';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { localSongFileExists } from '../../../infrastructure/storage/local-storage';
+import { SongStreamService } from '../../../modules/song/song-stream.service';
+import {
+  isUniqueViolation,
+  SongProcessorService,
+} from './song-processor.service';
 
-function makeSong(overrides: any = {}) {
-  return {
-    id: 'song-id-1',
-    youtubeId: 'yt123',
-    r2Key: 'songs/yt123.m4a',
-    ...overrides,
-  } as any;
-}
+jest.mock('../../../infrastructure/storage/local-storage', () => ({
+  localSongFileExists: jest.fn(),
+  parseLocalR2Key: jest.fn(),
+}));
 
-function makeJobData(overrides: any = {}) {
-  return {
-    youtubeId: 'yt123',
-    trackName: 'Track',
-    artistName: 'Artist',
-    youtubeTitle: 'Track - Artist',
-    normalizedTrackName: 'track',
-    normalizedArtistName: 'artist',
-    ...overrides,
-  } as any;
-}
+const streamServices: SongStreamService[] = [];
+afterEach(() => {
+  while (streamServices.length) streamServices.pop()!.onModuleDestroy();
+});
 
-function createService(overrides: any = {}) {
+function createService(deps: {
+  findByYoutubeId?: jest.Mock;
+  songFileExists?: jest.Mock;
+  downloadAudio?: jest.Mock;
+  create?: jest.Mock;
+  updateR2Key?: jest.Mock;
+  linkArtistsToSong?: jest.Mock;
+}) {
   const songFilesService = {
-    downloadAudio: jest.fn(),
-    ...overrides.songFilesService,
-  } as any;
+    downloadAudio:
+      deps.downloadAudio ?? jest.fn().mockResolvedValue({ success: true }),
+  };
   const songCatalogService = {
-    findByYoutubeId: jest.fn(),
-    updateR2Key: jest.fn(),
-    create: jest.fn(),
-    ...overrides.songCatalogService,
-  } as any;
+    findByYoutubeId: deps.findByYoutubeId ?? jest.fn(),
+    create: deps.create ?? jest.fn(),
+    updateR2Key: deps.updateR2Key ?? jest.fn(),
+  };
+  const songStreamService = {
+    songFileExists: deps.songFileExists ?? jest.fn(),
+  };
   const artistService = {
-    linkArtistsToSong: jest.fn().mockResolvedValue(undefined),
-    ...overrides.artistService,
-  } as any;
-  const httpService = {
-    post: jest.fn().mockReturnValue(of({})),
-    ...overrides.httpService,
-  } as any;
-  const configService = { get: jest.fn().mockReturnValue('secret') } as any;
-  const r2Service = {
-    fileExists: jest.fn(),
-    ...overrides.r2Service,
-  } as any;
-
+    linkArtistsToSong: deps.linkArtistsToSong ?? jest.fn(),
+  };
   const service = new SongProcessorService(
+    songFilesService as any,
+    songCatalogService as any,
+    songStreamService as any,
+    artistService as any,
+    {} as any,
+    {} as any,
+  );
+  return {
+    service,
     songFilesService,
     songCatalogService,
+    songStreamService,
     artistService,
-    httpService,
-    configService,
-    r2Service,
-  );
-  return { service, songFilesService, songCatalogService, artistService, r2Service };
+  };
 }
 
-describe('SongProcessorService storage check', () => {
-  it('skips download when the DB row exists and the R2 file exists', async () => {
-    const { service, songFilesService, songCatalogService, r2Service } = createService();
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(true);
+const JOB = {
+  youtubeId: 'vid123',
+  trackName: 'Track',
+  artistName: 'Artist One, Artist Two',
+  normalizedTrackName: 'track',
+  normalizedArtistName: 'artist one, artist two',
+  youtubeTitle: 'Artist - Track',
+  image: null,
+  externalId: undefined,
+  lastfmId: undefined,
+};
 
-    await (service as any).processJob(makeJobData());
+function pgError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
 
-    expect(r2Service.fileExists).toHaveBeenCalledWith('songs/yt123.m4a');
-    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
-  });
-
-  it('downloads when a DB row exists but the R2 file is missing, reusing the row', async () => {
-    const { service, songFilesService, songCatalogService, r2Service } = createService();
-    const existing = makeSong({ id: 'kept-id' });
-    songCatalogService.findByYoutubeId.mockResolvedValue(existing);
-    r2Service.fileExists
-      .mockResolvedValueOnce(false) // already-available check
-      .mockResolvedValueOnce(true); // final check
-    songFilesService.downloadAudio.mockResolvedValue({
-      r2Key: 'songs/yt123.m4a',
-      duration: 200,
+describe('SongProcessorService duplicate handling', () => {
+  it('updates the existing row when its content is missing instead of inserting', async () => {
+    const existing = {
+      id: 'song-id',
+      youtubeId: 'vid123',
+      r2Key: 'songs/vid123.m4a',
+      trackName: 'Track',
+    };
+    const updated = { ...existing, duration: 200 };
+    const {
+      service,
+      songCatalogService,
+      songFilesService,
+      artistService,
+    } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(existing),
+      // Step 1: content missing; final verification: available.
+      songFileExists: jest
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValue(true),
+      downloadAudio: jest.fn().mockResolvedValue({
+        success: true,
+        r2Key: 'songs/vid123.m4a',
+        duration: 200,
+      }),
+      updateR2Key: jest.fn().mockResolvedValue(updated),
     });
-    songCatalogService.updateR2Key.mockResolvedValue(makeSong({ id: 'kept-id' }));
 
-    await (service as any).processJob(makeJobData());
+    await expect((service as any).processJob(JOB)).resolves.toBeUndefined();
 
-    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('yt123');
+    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('vid123');
+    expect(songCatalogService.create).not.toHaveBeenCalled();
     expect(songCatalogService.updateR2Key).toHaveBeenCalledWith(
-      'yt123',
-      'songs/yt123.m4a',
+      'vid123',
+      'songs/vid123.m4a',
       200,
     );
-    expect(songCatalogService.create).not.toHaveBeenCalled();
+    expect(artistService.linkArtistsToSong).toHaveBeenCalledWith('song-id', [
+      'Artist One',
+      'Artist Two',
+    ]);
   });
 
-  it('starts no download when the storage check fails', async () => {
-    const { service, songFilesService, songCatalogService, r2Service } = createService();
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockRejectedValue(new Error('R2 down'));
+  it('updates the row when a concurrent insert raises a wrapped unique violation', async () => {
+    const inserted = { id: 'song-id', youtubeId: 'vid123' };
+    const wrapped = new DrizzleQueryError(
+      'insert into "songs" ...',
+      [],
+      pgError('23505', 'duplicate key value violates unique constraint'),
+    );
+    expect(wrapped.message).not.toContain('duplicate key value');
 
-    await expect((service as any).processJob(makeJobData())).rejects.toThrow('R2 down');
+    const { service, songCatalogService, artistService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+      songFileExists: jest.fn().mockResolvedValue(true),
+      downloadAudio: jest.fn().mockResolvedValue({
+        success: true,
+        r2Key: 'songs/vid123.m4a',
+        duration: 200,
+      }),
+      create: jest.fn().mockRejectedValue(wrapped),
+      updateR2Key: jest.fn().mockResolvedValue(inserted),
+    });
+
+    await expect((service as any).processJob(JOB)).resolves.toBeUndefined();
+
+    expect(songCatalogService.create).toHaveBeenCalledTimes(1);
+    expect(songCatalogService.updateR2Key).toHaveBeenCalledWith(
+      'vid123',
+      'songs/vid123.m4a',
+      200,
+    );
+    expect(artistService.linkArtistsToSong).toHaveBeenCalledWith(
+      'song-id',
+      expect.any(Array),
+    );
+  });
+
+  it('rethrows database errors that are not unique violations', async () => {
+    const wrapped = new DrizzleQueryError(
+      'insert into "songs" ...',
+      [],
+      pgError('23503', 'insert violates foreign key constraint'),
+    );
+    const { service, songCatalogService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+      downloadAudio: jest.fn().mockResolvedValue({
+        success: true,
+        r2Key: 'songs/vid123.m4a',
+        duration: 200,
+      }),
+      create: jest.fn().mockRejectedValue(wrapped),
+      updateR2Key: jest.fn(),
+    });
+
+    await expect((service as any).processJob(JOB)).rejects.toBe(wrapped);
+    expect(songCatalogService.updateR2Key).not.toHaveBeenCalled();
+  });
+
+  it('skips work when the song content is already available', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+      downloadAudio: jest.fn(),
+      create: jest.fn(),
+      updateR2Key: jest.fn(),
+    });
+
+    await expect((service as any).processJob(JOB)).resolves.toBeUndefined();
+
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
+    expect(songCatalogService.create).not.toHaveBeenCalled();
+    expect(songCatalogService.updateR2Key).not.toHaveBeenCalled();
+  });
+});
+
+describe('SongProcessorService storage check', () => {
+  it('starts no download when the storage check fails', async () => {
+    const { service, songFilesService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockRejectedValue(new Error('storage down')),
+      downloadAudio: jest.fn(),
+    });
+
+    await expect((service as any).processJob(JOB)).rejects.toThrow(
+      'storage down',
+    );
     expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 
   it('fails when the file is still missing after upload', async () => {
-    const { service, songFilesService, songCatalogService, r2Service } = createService();
-    songCatalogService.findByYoutubeId.mockResolvedValue(null);
-    songFilesService.downloadAudio.mockResolvedValue({
-      r2Key: 'songs/yt123.m4a',
-      duration: 200,
+    const { service } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+      songFileExists: jest.fn().mockResolvedValue(false),
+      downloadAudio: jest.fn().mockResolvedValue({
+        success: true,
+        r2Key: 'songs/vid123.m4a',
+        duration: 200,
+      }),
+      create: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
     });
-    songCatalogService.create.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(false);
 
-    await expect((service as any).processJob(makeJobData())).rejects.toThrow(
+    await expect((service as any).processJob(JOB)).rejects.toThrow(
       'missing after upload',
     );
   });
 });
 
+describe('SongProcessorService local mode', () => {
+  it('downloads when the disk file is missing and makes no R2 calls', async () => {
+    (localSongFileExists as jest.Mock)
+      .mockReturnValueOnce(false) // already-available check
+      .mockReturnValue(true); // final check
+    const r2Service = {
+      fileExists: jest.fn(),
+      listAllKeys: jest.fn(),
+      getSignedUrl: jest.fn(),
+    } as any;
+    const stream = new SongStreamService(
+      {} as any,
+      r2Service,
+      { get: () => 'local' } as any,
+    );
+    streamServices.push(stream);
+    const existing = {
+      id: 'song-id',
+      youtubeId: 'vid123',
+      r2Key: 'songs/vid123.m4a',
+    };
+    const { service, songFilesService, songCatalogService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(existing),
+      downloadAudio: jest.fn().mockResolvedValue({
+        success: true,
+        r2Key: 'songs/vid123.m4a',
+        duration: 200,
+      }),
+      updateR2Key: jest.fn().mockResolvedValue({ ...existing, duration: 200 }),
+    });
+    (service as any).songStreamService = stream;
+
+    await expect((service as any).processJob(JOB)).resolves.toBeUndefined();
+
+    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('vid123');
+    expect(songCatalogService.create).not.toHaveBeenCalled();
+    expect(r2Service.fileExists).not.toHaveBeenCalled();
+    expect(r2Service.listAllKeys).not.toHaveBeenCalled();
+    expect(r2Service.getSignedUrl).not.toHaveBeenCalled();
+  });
+});
+
 describe('SongProcessorService retry after failure', () => {
   it('GET status reports failed until a new POST clears it and queues again', async () => {
-    const { service, songCatalogService, r2Service } = createService();
-    // Keep the background job quiet: file already exists so it exits early.
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(true);
-    (service as any).failedJobs.add('yt123');
+    const { service } = createService({
+      // Keep the background job quiet: file already exists so it exits early.
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+    (service as any).failedJobs.add('vid123');
 
-    expect(service.getQueueStatus('yt123')).toEqual({ status: 'failed' });
+    expect(service.getQueueStatus('vid123')).toEqual({ status: 'failed' });
 
-    const res = await service.handle(makeJobData());
+    const res = await service.handle(JOB as any);
 
     expect(res.status).toBe('active');
-    expect(service.getQueueStatus('yt123').status).toBe('active');
+    expect(service.getQueueStatus('vid123').status).toBe('active');
   });
 
   it('does not queue duplicates for active or waiting videos', async () => {
-    const { service, songCatalogService, r2Service } = createService();
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(true);
-    const first = await service.handle(makeJobData());
+    const { service } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+    const first = await service.handle(JOB as any);
     expect(first.status).toBe('active');
 
-    const again = await service.handle(makeJobData());
+    const again = await service.handle(JOB as any);
     expect(again.status).toBe('active');
     expect((service as any).queue).toHaveLength(1);
+  });
+});
+
+describe('isUniqueViolation', () => {
+  it.each([
+    ['driver code', { code: '23505' }, true],
+    ['driver message', { message: 'duplicate key value x' }, true],
+    [
+      'drizzle-wrapped cause',
+      new DrizzleQueryError('q', [], pgError('23505', 'duplicate key value')),
+      true,
+    ],
+    ['deeply nested cause', { cause: { cause: { code: '23505' } } }, true],
+    ['other code', { code: '23503', message: 'fk' }, false],
+    ['plain error', new Error('boom'), false],
+    ['null', null, false],
+    ['string', '23505', false],
+  ])('%s -> %s', (_label, error, expected) => {
+    expect(isUniqueViolation(error)).toBe(expected);
+  });
+
+  it('survives a cyclic cause chain', () => {
+    const cyclic: any = { message: 'loop' };
+    cyclic.cause = cyclic;
+    expect(isUniqueViolation(cyclic)).toBe(false);
   });
 });

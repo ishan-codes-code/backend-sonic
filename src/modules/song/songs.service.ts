@@ -9,7 +9,6 @@ import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ArtistService } from './artist.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
-import { R2Service } from '../../infrastructure/r2/r2.service';
 
 @Injectable()
 export class SongsService {
@@ -21,7 +20,6 @@ export class SongsService {
     private readonly songStreamService: SongStreamService,
     private readonly youtubeResolverService: YoutubeResolverService,
     private readonly artistService: ArtistService,
-    private readonly r2Service: R2Service,
   ) { }
 
 
@@ -30,7 +28,11 @@ export class SongsService {
     return { url: streamUrl };
   }
 
-  async play(dto: PlaySongDto): Promise<PlayResponseDto> {
+  /**
+   * Resolve a play request. `apiBaseUrl` is the per-request API base used for
+   * local-mode stream URLs; it is ignored in r2 mode.
+   */
+  async play(dto: PlaySongDto, apiBaseUrl?: string): Promise<PlayResponseDto> {
     const resolved = await this.resolvePlayableSong(dto);
 
     // ── CASE 1: Direct by songId ─────────────────────────────────────────────
@@ -39,13 +41,13 @@ export class SongsService {
       if (!song) {
         throw new HttpException('Song not found', HttpStatus.NOT_FOUND);
       }
-      return this.toReadyOrReDownload(song);
+      return this.toReadyOrReDownload(song, apiBaseUrl);
     }
 
     // ── CASE 2: Found in DB ──────────────────────────────────────────────────
     if (resolved.type === 'existing') {
       const song = resolved.song;
-      return this.toReadyOrReDownload(song);
+      return this.toReadyOrReDownload(song, apiBaseUrl);
     }
 
     // ── CASE 3: Newly resolved from YouTube ─────────────────────────────────
@@ -59,8 +61,8 @@ export class SongsService {
     throw new Error('Invalid play state');
   }
 
-  async getJobStatus(jobId: string) {
-    return this.songJobsService.getJobStatus(jobId);
+  async getJobStatus(jobId: string, apiBaseUrl?: string) {
+    return this.songJobsService.getJobStatus(jobId, apiBaseUrl);
   }
 
   handleWorkerCallback(dto: WorkerCallbackDto): void {
@@ -70,14 +72,18 @@ export class SongsService {
   // ─── Private helpers ─────────────────────────────────────────────────────
 
   /**
-   * A database row alone never means ready: the storage file must exist,
-   * otherwise a new download is started and a job is returned. A storage
-   * check failure becomes a 503 and starts no download.
+   * A database row alone never means ready: the storage file must exist
+   * (~/songs file in local mode, R2 object otherwise), otherwise a new
+   * download is started and a job is returned. A storage check failure
+   * becomes a 503 and starts no download.
    */
-  private async toReadyOrReDownload(song: Song): Promise<PlayResponseDto> {
+  private async toReadyOrReDownload(
+    song: Song,
+    apiBaseUrl?: string,
+  ): Promise<PlayResponseDto> {
     let exists: boolean;
     try {
-      exists = await this.r2Service.fileExists(song.r2Key);
+      exists = await this.songStreamService.songFileExists(song.r2Key);
     } catch (err) {
       this.logger.error(
         `Storage check failed for youtubeId=${song.youtubeId}`,
@@ -90,7 +96,7 @@ export class SongsService {
     }
 
     if (exists) {
-      return { type: 'ready', song: toSongDto(song) };
+      return { type: 'ready', song: toSongDto(song, apiBaseUrl) };
     }
 
     this.logger.log(

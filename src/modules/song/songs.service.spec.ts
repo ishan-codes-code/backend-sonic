@@ -1,5 +1,31 @@
 import { HttpStatus } from '@nestjs/common';
+import { localSongFileExists } from '../../infrastructure/storage/local-storage';
+import { SongStreamService } from './song-stream.service';
 import { SongsService } from './songs.service';
+
+jest.mock('../../infrastructure/storage/local-storage', () => ({
+  localSongFileExists: jest.fn(),
+  parseLocalR2Key: jest.fn(),
+}));
+
+const streamServices: SongStreamService[] = [];
+afterEach(() => {
+  while (streamServices.length) streamServices.pop()!.onModuleDestroy();
+  jest.clearAllMocks();
+});
+
+/** Real stream service in local mode, tracking R2 usage. */
+function localStreamService() {
+  const r2Service = {
+    fileExists: jest.fn(),
+    listAllKeys: jest.fn(),
+    getSignedUrl: jest.fn(),
+  } as any;
+  const configService = { get: () => 'local' } as any;
+  const stream = new SongStreamService({} as any, r2Service, configService);
+  streamServices.push(stream);
+  return { stream, r2Service };
+}
 
 function makeSong(overrides: any = {}) {
   return {
@@ -32,16 +58,14 @@ function createService(overrides: any = {}) {
     getBusyJobByNames: jest.fn().mockReturnValue(null),
     ...overrides.songJobsService,
   } as any;
-  const songStreamService = {} as any;
+  const songStreamService = overrides.songStreamService ?? {
+    songFileExists: jest.fn(),
+  };
   const youtubeResolverService = {
     resolveFromTrackAndArtist: jest.fn(),
     ...overrides.youtubeResolverService,
   } as any;
   const artistService = { syncSongArtists: jest.fn() } as any;
-  const r2Service = {
-    fileExists: jest.fn(),
-    ...overrides.r2Service,
-  } as any;
 
   const service = new SongsService(
     songCatalogService,
@@ -49,28 +73,27 @@ function createService(overrides: any = {}) {
     songStreamService,
     youtubeResolverService,
     artistService,
-    r2Service,
   );
-  return { service, songCatalogService, songJobsService, r2Service, youtubeResolverService };
+  return { service, songCatalogService, songJobsService, songStreamService, youtubeResolverService };
 }
 
 describe('SongsService.play storage check', () => {
-  it('songId path returns ready when the R2 file exists', async () => {
-    const { service, songCatalogService, r2Service, songJobsService } = createService();
+  it('songId path returns ready when the storage file exists', async () => {
+    const { service, songCatalogService, songStreamService, songJobsService } = createService();
     songCatalogService.findById.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(true);
+    songStreamService.songFileExists.mockResolvedValue(true);
 
     const res = await service.play({ songId: 'song-id-1' } as any);
 
     expect(res.type).toBe('ready');
-    expect(r2Service.fileExists).toHaveBeenCalledWith('songs/yt123.m4a');
+    expect(songStreamService.songFileExists).toHaveBeenCalledWith('songs/yt123.m4a');
     expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
   });
 
-  it('songId path starts a job when the R2 file is missing', async () => {
-    const { service, songCatalogService, r2Service, songJobsService } = createService();
+  it('songId path starts a job when the storage file is missing', async () => {
+    const { service, songCatalogService, songStreamService, songJobsService } = createService();
     songCatalogService.findById.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(false);
+    songStreamService.songFileExists.mockResolvedValue(false);
 
     const res = await service.play({ songId: 'song-id-1' } as any);
 
@@ -80,10 +103,10 @@ describe('SongsService.play storage check', () => {
     expect(songJobsService.createProcessJob.mock.calls[0][0].youtubeId).toBe('yt123');
   });
 
-  it('existing-song path starts a job when the R2 file is missing', async () => {
-    const { service, songCatalogService, r2Service, songJobsService } = createService();
+  it('existing-song path starts a job when the storage file is missing', async () => {
+    const { service, songCatalogService, songStreamService, songJobsService } = createService();
     songCatalogService.findByExternalOrLastfmId.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockResolvedValue(false);
+    songStreamService.songFileExists.mockResolvedValue(false);
 
     const res = await service.play({
       trackName: 'Track',
@@ -97,9 +120,9 @@ describe('SongsService.play storage check', () => {
   });
 
   it('returns 503 and starts no download when the storage check fails', async () => {
-    const { service, songCatalogService, r2Service, songJobsService } = createService();
+    const { service, songCatalogService, songStreamService, songJobsService } = createService();
     songCatalogService.findById.mockResolvedValue(makeSong());
-    r2Service.fileExists.mockRejectedValue(new Error('R2 500'));
+    songStreamService.songFileExists.mockRejectedValue(new Error('R2 500'));
 
     const err = await service.play({ songId: 'song-id-1' } as any).catch((e) => e);
 
@@ -131,5 +154,42 @@ describe('SongsService.play storage check', () => {
     expect(res).toEqual({ type: 'job', jobId: 'newYt' });
     expect(songJobsService.clearFailure).toHaveBeenCalledWith('newYt');
     expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SongsService.play local mode', () => {
+  it('missing disk file starts a job and makes no R2 calls', async () => {
+    (localSongFileExists as jest.Mock).mockReturnValue(false);
+    const { stream, r2Service } = localStreamService();
+    const { service, songCatalogService, songJobsService } = createService({
+      songStreamService: stream,
+    });
+    songCatalogService.findById.mockResolvedValue(makeSong());
+
+    const res = await service.play({ songId: 'song-id-1' } as any, 'http://phone:3000');
+
+    expect(res).toEqual({ type: 'job', jobId: 'yt123' });
+    expect(localSongFileExists).toHaveBeenCalledWith('songs/yt123.m4a');
+    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+    expect(r2Service.fileExists).not.toHaveBeenCalled();
+    expect(r2Service.listAllKeys).not.toHaveBeenCalled();
+    expect(r2Service.getSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it('existing disk file returns ready and makes no R2 calls', async () => {
+    (localSongFileExists as jest.Mock).mockReturnValue(true);
+    const { stream, r2Service } = localStreamService();
+    const { service, songCatalogService, songJobsService } = createService({
+      songStreamService: stream,
+    });
+    songCatalogService.findById.mockResolvedValue(makeSong());
+
+    const res = await service.play({ songId: 'song-id-1' } as any, 'http://phone:3000');
+
+    expect(res.type).toBe('ready');
+    expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
+    expect(r2Service.fileExists).not.toHaveBeenCalled();
+    expect(r2Service.listAllKeys).not.toHaveBeenCalled();
+    expect(r2Service.getSignedUrl).not.toHaveBeenCalled();
   });
 });

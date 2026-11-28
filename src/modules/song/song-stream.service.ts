@@ -1,5 +1,10 @@
 import { HttpException, HttpStatus, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { R2Service } from '../../infrastructure/r2/r2.service';
+import {
+  localSongFileExists,
+  parseLocalR2Key,
+} from '../../infrastructure/storage/local-storage';
 import { SongCatalogService } from './song-catalog.service';
 import { Song } from './dto/play-response.dto';
 
@@ -23,8 +28,13 @@ export class SongStreamService implements OnModuleDestroy {
   constructor(
     private readonly songCatalogService: SongCatalogService,
     private readonly r2Service: R2Service,
+    private readonly configService: ConfigService,
   ) {
     this.pruneTimer = setInterval(() => this.pruneExpiredEntries(), CACHE_PRUNE_INTERVAL_MS);
+  }
+
+  private isLocalMode(): boolean {
+    return this.configService.get<string>('STORAGE_MODE') === 'local';
   }
 
   onModuleDestroy() {
@@ -49,9 +59,32 @@ export class SongStreamService implements OnModuleDestroy {
     return this.getCachedOrFreshUrl(song.id, song.r2Key);
   }
 
+  /**
+   * Single shared storage-existence check used by play, job status and the
+   * worker. Local mode checks the ~/songs file (sync, never throws, no R2
+   * calls); R2 mode issues a HeadObject (true on success, false only on
+   * confirmed not-found, anything else rethrown). No caching.
+   */
+  async songFileExists(r2Key: string): Promise<boolean> {
+    if (this.isLocalMode()) {
+      return localSongFileExists(r2Key);
+    }
+    return this.r2Service.fileExists(r2Key);
+  }
+
   // ─── Internal helpers ───────────────────────────────────────────────────
 
   async getCachedOrFreshUrl(songId: string, r2Key: string): Promise<string> {
+    if (this.isLocalMode()) {
+      // Local URLs embed the per-request API base, so they must never be
+      // cached across requests. Return the relative stream path instead.
+      const youtubeId = parseLocalR2Key(r2Key);
+      if (!youtubeId || !localSongFileExists(r2Key)) {
+        throw new HttpException('Song file not found', HttpStatus.NOT_FOUND);
+      }
+      return `/stream/${youtubeId}`;
+    }
+
     const cached = this.urlCache.get(songId);
 
     if (cached && Date.now() < cached.expiresAt) {

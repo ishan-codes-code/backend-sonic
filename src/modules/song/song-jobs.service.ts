@@ -3,9 +3,9 @@ import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
 import { SongCatalogService } from './song-catalog.service';
+import { SongStreamService } from './song-stream.service';
 import { Song, toSongDto } from './dto/play-response.dto';
 import { WorkerCallbackDto } from './dto/song.dto';
-import { R2Service } from '../../infrastructure/r2/r2.service';
 import { normalizeString } from '../../shared/utils/string.utils';
 
 export interface ProcessJobData {
@@ -43,7 +43,7 @@ export class SongJobsService {
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
     private readonly songCatalogService: SongCatalogService,
-    private readonly r2Service: R2Service,
+    private readonly songStreamService: SongStreamService,
   ) { }
 
   async createProcessJob(data: ProcessJobData) {
@@ -133,12 +133,16 @@ export class SongJobsService {
 
   /**
    * Clears a previous failure so a new play request or playlist load can
-   * retry. Also drops any stale busy entry for the same video so the retry
-   * starts fresh. Never called from job-status polling.
+   * retry. Only touches failed jobs: a healthy busy (waiting) entry is left
+   * alone so replays and reloads never re-POST it to the worker. A busy
+   * entry for a failed job is stale by definition and is dropped with it.
+   * Never called from job-status polling.
    */
   clearFailure(youtubeId: string): void {
-    this.failedJobsById.delete(youtubeId);
-    this.busyJobs.delete(youtubeId);
+    if (this.failedJobsById.has(youtubeId)) {
+      this.failedJobsById.delete(youtubeId);
+      this.busyJobs.delete(youtubeId);
+    }
   }
 
   /**
@@ -195,8 +199,10 @@ export class SongJobsService {
    * Returns the current status of a job.
    * 99% of calls are served from in-memory state (O(1)) with no outbound HTTP.
    * DB is only queried once the webhook signals job completion.
+   * `apiBaseUrl` is the per-request API base used for local-mode stream URLs;
+   * it is ignored in r2 mode.
    */
-  async getJobStatus(youtubeId: string) {
+  async getJobStatus(youtubeId: string, apiBaseUrl?: string) {
     const busyInfo = this.busyJobs.get(youtubeId);
     if (busyInfo) {
       if (busyInfo.expiresAt > Date.now()) {
@@ -311,7 +317,7 @@ export class SongJobsService {
     if (song?.r2Key) {
       let exists: boolean;
       try {
-        exists = await this.r2Service.fileExists(song.r2Key);
+        exists = await this.songStreamService.songFileExists(song.r2Key);
       } catch (err) {
         this.logger.error(
           `Storage check failed for youtubeId=${youtubeId}`,
@@ -323,7 +329,7 @@ export class SongJobsService {
         );
       }
       if (exists) {
-        return { status: 'completed', song: toSongDto(song) };
+        return { status: 'completed', song: toSongDto(song, apiBaseUrl) };
       }
       // The row exists but the file is gone: start a new download instead
       // of returning a broken URL. Polling never clears failures: if this

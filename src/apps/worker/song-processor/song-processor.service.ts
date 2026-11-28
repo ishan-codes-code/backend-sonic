@@ -4,15 +4,44 @@ import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
 import { SongCatalogService } from '../../../modules/song/song-catalog.service';
 import { SongFilesService } from '../../../modules/song/song-files.service';
+import { SongStreamService } from '../../../modules/song/song-stream.service';
 import { ProcessJobData } from '../../../modules/song/song-jobs.service';
 import { ArtistService } from '../../../modules/song/artist.service';
 import { splitArtists } from '../../../shared/utils/artist.utils';
-import { R2Service } from '../../../infrastructure/r2/r2.service';
 
 export interface QueueItem {
   data: ProcessJobData;
   status: 'active' | 'waiting';
   startedAt?: number;
+}
+
+/**
+ * True when the error is a unique violation, whether raised directly by the
+ * driver or wrapped (drizzle-orm raises DrizzleQueryError with the driver
+ * error in `cause`, so checking only the outer message misses it). Walks
+ * the cause chain for code 23505 or the Postgres duplicate-key message.
+ * Never throws; anything else is not a unique violation.
+ */
+export function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const record = current as {
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (record.code === '23505') return true;
+    if (
+      typeof record.message === 'string' &&
+      record.message.includes('duplicate key value')
+    ) {
+      return true;
+    }
+    current = record.cause;
+  }
+  return false;
 }
 
 @Injectable()
@@ -25,10 +54,10 @@ export class SongProcessorService {
   constructor(
     private readonly songFilesService: SongFilesService,
     private readonly songCatalogService: SongCatalogService,
+    private readonly songStreamService: SongStreamService,
     private readonly artistService: ArtistService,
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
-    private readonly r2Service: R2Service,
   ) { }
 
   getRetryAfterForJob(youtubeId: string): number {
@@ -226,10 +255,10 @@ export class SongProcessorService {
     // Step 1: A DB row alone never means ready. Only skip when the file
     // actually exists in storage. A storage-check failure throws and starts
     // no download.
-    const song = await this.songCatalogService.findByYoutubeId(youtubeId);
+    let song = await this.songCatalogService.findByYoutubeId(youtubeId);
 
     if (song?.r2Key) {
-      const exists = await this.r2Service.fileExists(song.r2Key);
+      const exists = await this.songStreamService.songFileExists(song.r2Key);
       if (exists) {
         this.logger.log(`Song already available for youtubeId=${youtubeId}`);
         return;
@@ -243,18 +272,18 @@ export class SongProcessorService {
     this.logger.log(`Downloading audio for youtubeId=${youtubeId}`);
     const result = await this.songFilesService.downloadAudio(youtubeId);
 
-    // Step 3: Reuse the existing DB row when present (keeps the same song id
-    // so playlists and history stay intact); otherwise create it.
-    let stored = song;
-    if (stored) {
-      stored = await this.songCatalogService.updateR2Key(
+    // Step 3: Create or update DB record. When the row already exists (e.g.
+    // its content went missing and is being re-downloaded), refresh only
+    // r2Key/duration and keep its metadata and artist links.
+    if (song) {
+      song = await this.songCatalogService.updateR2Key(
         youtubeId,
         result.r2Key,
         result.duration,
       );
     } else {
       try {
-        stored = await this.songCatalogService.create({
+        song = await this.songCatalogService.create({
           youtubeId,
           trackName: data.trackName,
           normalizedTrackName: data.normalizedTrackName,
@@ -266,12 +295,9 @@ export class SongProcessorService {
           duration: result.duration,
         });
       } catch (err: any) {
-        if (
-          err?.message?.includes('duplicate key value') ||
-          err?.code === '23505' ||
-          err?.cause?.code === '23505'
-        ) {
-          stored = await this.songCatalogService.updateR2Key(
+        if (isUniqueViolation(err)) {
+          // Lost a concurrent insert race: the row now exists.
+          song = await this.songCatalogService.updateR2Key(
             youtubeId,
             result.r2Key,
             result.duration,
@@ -283,25 +309,25 @@ export class SongProcessorService {
     }
 
     // Phase 4 Dual-Write: Link artists to the song in the new relational tables
-    if (stored) {
+    if (song) {
       const names = splitArtists(data.artistName);
-      await this.artistService.linkArtistsToSong(stored.id, names);
+      await this.artistService.linkArtistsToSong(song.id, names);
     }
 
-    if (!stored) {
+    if (!song) {
       throw new Error(
         `Song record not found after processing (youtubeId=${youtubeId})`,
       );
     }
 
-    const exists = await this.r2Service.fileExists(stored.r2Key!);
+    const exists = await this.songStreamService.songFileExists(song.r2Key!);
 
     if (!exists) {
-      throw new Error(`Storage file missing after upload for r2Key=${stored.r2Key}`);
+      throw new Error(`Storage file missing after upload for r2Key=${song.r2Key}`);
     }
 
     this.logger.log(
-      `Song processing finished for youtubeId=${youtubeId} | songId=${stored.id}`,
+      `Song processing finished for youtubeId=${youtubeId} | songId=${song.id}`,
     );
   }
 }
