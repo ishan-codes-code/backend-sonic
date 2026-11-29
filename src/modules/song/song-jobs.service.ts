@@ -146,6 +146,15 @@ export class SongJobsService {
   }
 
   /**
+   * True when the id is currently downloading (pending or busy). Read-only:
+   * it never changes job state, expiry, or worker-fetch flags. Used by the
+   * admin delete guard so a file being written is never removed.
+   */
+  isDownloading(youtubeId: string): boolean {
+    return this.pendingJobs.has(youtubeId) || this.busyJobs.has(youtubeId);
+  }
+
+  /**
    * Checks if there is a cached busy job for the given track and artist names.
    * Allows reusing previously resolved YouTube metadata to save API search quota.
    */

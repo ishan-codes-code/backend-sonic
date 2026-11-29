@@ -95,6 +95,41 @@ mode keeps working, and anything missing under local mode is re-downloaded on
 demand. There is no storage switching UI, song migration, phone storage, or
 web page in scope.
 
+## Admin song storage
+
+An admin (login plus the admin role) can see which song files use space and
+delete them to free it. Both routes live under `/admin`, are registered in
+`ApiModule` only (not `SetupModule` or the worker), and use the current
+storage mode the same way playback does. No schema changes.
+
+`GET /admin/songs` lists the current storage only and returns
+`{ mode: 'local'|'r2', totalCount, totalBytes, songs: [{ youtubeId, songId,
+title, artists, image, sizeBytes, lastPlayedAt }] }`. Only `songs/<id>.m4a`
+keys count in both modes; everything else is ignored. R2 lists keys with
+sizes under `songs/` across all pages (no per-file `HeadObject`); local mode
+reads `~/songs` through the validated directory helpers (regular files only,
+never following symlinks). Song rows are fetched by `r2Key` with artists
+ordered by position in batches of 500, and last played is
+`max(listening_events.played_at)` across all users grouped by song, also
+batched. Files without a row return nulls with `artists: []`; rows without a
+file are omitted. The default sort is `sizeBytes` descending, then
+`youtubeId`. `lastPlayedAt` is an ISO 8601 UTC string or null, interpreted
+exactly as drizzle reads `playedAt` so the server timezone cannot shift it.
+An unsafe, missing, or unreadable folder, any R2 failure, or any DB failure
+is a `503` with a safe message; partial lists are never returned.
+
+`DELETE /admin/songs/:youtubeId` deletes one file from the current storage
+only and returns `{ deleted: true, youtubeId }`. The id is validated and the
+key is built server-side (`400` when invalid); paths or keys are never
+accepted from the client. While the id is pending or busy in the shared
+`SongJobsService` the delete is rejected with `409 "This song is downloading.
+Try again shortly."` R2 deletes that one object; local mode deletes only a
+regular file via `unlinkInMusicDir` with a validated handle, refusing
+symlinks or directories. A missing file is success; storage failures are
+`503`. No database row is deleted or updated (which would cascade to playlist
+entries, listening history, taste signals, and artist links), so the next
+play re-downloads through the existing flow.
+
 ## Local streaming endpoint
 
 In local mode the API serves audio itself at `GET /stream/<youtubeId>` (HEAD
