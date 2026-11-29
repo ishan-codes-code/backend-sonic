@@ -1,4 +1,5 @@
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
@@ -113,6 +114,60 @@ export class R2Service {
     } while (continuationToken);
 
     return keys;
+  }
+
+  /**
+   * Lists every key under `prefix` with its size, following all ListObjectsV2
+   * continuation tokens. Returns the complete list or throws; a partial list
+   * is never returned. Sizes come from the listing itself: no HeadObject per
+   * file. Behaviour of listAllKeys is unchanged.
+   */
+  async listKeysWithSizes(
+    prefix: string,
+  ): Promise<Array<{ key: string; size: number }>> {
+    const entries: Array<{ key: string; size: number }> = [];
+    let continuationToken: string | undefined;
+
+    do {
+      const response = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      for (const obj of response.Contents ?? []) {
+        if (obj.Key) entries.push({ key: obj.Key, size: obj.Size ?? 0 });
+      }
+
+      if (response.IsTruncated) {
+        if (!response.NextContinuationToken) {
+          throw new Error('R2 listing truncated without continuation token');
+        }
+        continuationToken = response.NextContinuationToken;
+      } else {
+        continuationToken = undefined;
+      }
+    } while (continuationToken);
+
+    return entries;
+  }
+
+  /**
+   * Deletes one object by key. A missing object is success (S3 deletes are
+   * idempotent; a confirmed 404 is also treated as success). Any other error
+   * is rethrown for the caller to map to a safe response.
+   */
+  async deleteFile(key: string): Promise<void> {
+    try {
+      await this.s3.send(
+        new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }),
+      );
+    } catch (err: any) {
+      if (isR2NotFound(err)) return;
+      throw err;
+    }
   }
 }
 

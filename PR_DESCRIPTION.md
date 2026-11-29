@@ -119,6 +119,18 @@ The `/songs/play` flow is the core of the app:
 - `GET /discovery/genre?genre=...`: Get top tracks for a specific genre.
 - `GET /recommendations?title=...&artist=...`: Get similar tracks (cached for 15 mins).
 
+### Admin storage (login + admin role; full API only, not SetupModule or worker)
+- `GET /admin/storage`: Current storage mode and R2 settings state (booleans only, never secrets).
+- `POST /admin/storage`: Switch `STORAGE_MODE` between `local` and `r2` with settings; restarts the API.
+- `GET /admin/songs`: Storage inventory for the current mode only.
+  - `200: { mode: 'local'|'r2', totalCount, totalBytes, songs: [{ youtubeId, songId: string|null, title: string|null, artists: string[], image: string|null, sizeBytes, lastPlayedAt: string|null }] }`
+  - Only `songs/<id>.m4a` keys count in both modes; everything else is ignored. Files without a song row return nulls with `artists: []`; rows without a file are omitted. Sorted by `sizeBytes` descending, then `youtubeId`. `lastPlayedAt` is an ISO 8601 UTC string or null.
+  - `401` without login, `403` for non-admin, `503` on any storage or DB failure (never partial, safe message only).
+- `DELETE /admin/songs/:youtubeId`: Delete one file from the current storage only.
+  - `200: { deleted: true, youtubeId }`. The key is built server-side from the id; `400` when invalid.
+  - `409 "This song is downloading. Try again shortly."` while the id is pending or busy. A missing file is success. `503` on storage failure.
+  - Never touches database rows (no cascade to playlists, history, taste signals, or artist links). The next play re-downloads through the existing flow.
+
 ## Design Decisions
 
 - **Title/Artist Normalization**: All manual lookups use lowercase, trimmed, bracket-free strings to maximize hit rate.
