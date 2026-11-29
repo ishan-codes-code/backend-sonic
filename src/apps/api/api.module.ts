@@ -20,6 +20,8 @@ import { SetupController } from './setup.controller';
 import { AdminStorageController } from './admin-storage.controller';
 import { AdminSongsController } from './admin-songs.controller';
 import { AdminSongsService } from './admin-songs.service';
+import { AdminUsersController } from './admin-users.controller';
+import { AdminUsersService } from './admin-users.service';
 
 @Module({
   imports: [
@@ -50,10 +52,12 @@ import { AdminSongsService } from './admin-songs.service';
     SetupController,
     AdminStorageController,
     AdminSongsController,
+    AdminUsersController,
   ],
   providers: [
     AppService,
     AdminSongsService,
+    AdminUsersService,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,

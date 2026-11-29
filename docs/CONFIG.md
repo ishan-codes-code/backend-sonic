@@ -130,6 +130,36 @@ symlinks or directories. A missing file is success; storage failures are
 entries, listening history, taste signals, and artist links), so the next
 play re-downloads through the existing flow.
 
+## Admin users
+
+`POST /auth/signup` accepts an optional `setupToken`. Omitted, it creates a
+pending user (`role: "user"`, waiting for approval). A valid setup token
+creates an approved admin (`role: "admin"`), even when admins already exist.
+A present-but-invalid token (including an empty string) is `400` and creates
+nothing; `role` and approval are server-decided and never accepted from the
+client. The token is never logged or returned, so keep it private: it is an
+administrator credential and the recovery path if no admin remains.
+
+Login checks the password before approval. A wrong password is `401 "Invalid
+credentials"`; a correct password on a pending account is `401 "Waiting for
+admin approval. Ask your server admin."`
+
+Admin routes live under `/admin`, are registered in `ApiModule` only, and
+require login plus the admin role (`JwtAuthGuard` then `AdminGuard`).
+`GET /admin/users` returns every user as
+`[{ id, name, email, role, approved, createdAt }]` (`approved` is
+`emailVerified === true`; `null` counts as false; no password hashes). The app
+filters this one list and counts pending users itself. `POST
+/admin/users/:id/approve` approves a pending user; `POST
+/admin/users/:id/reject` deletes a pending user only (the pending-only
+condition is in the delete itself, so a concurrent approval cannot delete an
+approved user or admin; sessions, playlists including Favorites, listening
+history, and taste signals go with the row via cascades); `POST
+/admin/users/:id/make-admin` promotes an approved user; `POST
+/admin/users/:id/remove-admin` demotes to `"user"` while keeping approval. An
+admin cannot remove their own admin role (`400`). IDs are UUIDs (`400` when
+invalid); a missing user is `404` and a disallowed action is `400`.
+
 ## Local streaming endpoint
 
 In local mode the API serves audio itself at `GET /stream/<youtubeId>` (HEAD
@@ -160,8 +190,9 @@ only).
 ## Setup flow
 
 On first API boot, a high-entropy setup token is printed once and only its
-SHA-256 hash is stored under the config directory. Keep the token; the API does
-not reveal it again. `GET /setup/status` and `POST /setup/config` require it in
+SHA-256 hash is stored under the config directory. Keep the token private; the
+API does not reveal it again, and anyone holding it can create admin accounts
+through signup. `GET /setup/status` and `POST /setup/config` require it in
 `X-Setup-Token`, are rate-limited, and never return secret values. Status
 reports per-key configuration booleans and environment-locked keys.
 
