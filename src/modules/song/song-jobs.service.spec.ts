@@ -2,6 +2,12 @@ import { HttpStatus } from '@nestjs/common';
 import { of } from 'rxjs';
 import { localSongFileExists } from '../../infrastructure/storage/local-storage';
 import { SongStreamService } from './song-stream.service';
+import {
+  DOWNLOAD_FAILED_GENERAL,
+  DOWNLOAD_FAILED_TIMEOUT,
+  DOWNLOAD_FAILED_TOO_LONG,
+  PENDING_JOB_EXPIRY_MS,
+} from './song-job.constants';
 import { SongJobsService } from './song-jobs.service';
 
 jest.mock('../../infrastructure/storage/local-storage', () => ({
@@ -154,8 +160,16 @@ describe('SongJobsService.getJobStatus storage check', () => {
     const first = await service.getJobStatus('yt123');
     const second = await service.getJobStatus('yt123');
 
-    expect(first).toEqual({ status: 'failed', song: null });
-    expect(second).toEqual({ status: 'failed', song: null });
+    expect(first).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_GENERAL,
+    });
+    expect(second).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_GENERAL,
+    });
     expect(songStreamService.songFileExists).not.toHaveBeenCalled();
     expect(createSpy).not.toHaveBeenCalled();
   });
@@ -228,5 +242,250 @@ describe('SongJobsService retry', () => {
     });
     await service.createProcessJob(data);
     expect(httpService.post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SongJobsService stuck-job expiry', () => {
+  function expirePending(service: any, youtubeId = 'yt123') {
+    service.pendingJobsAt.set(
+      youtubeId,
+      Date.now() - PENDING_JOB_EXPIRY_MS - 1000,
+    );
+  }
+
+  function expiredBusyEntry(data: any) {
+    return {
+      data,
+      retryAfter: 15,
+      expiresAt: Date.now() - 1000,
+      workerFetchStatus: false,
+    };
+  }
+
+  it('expired pending job with the file present returns completed', async () => {
+    const { service, songCatalogService, songStreamService, httpService } =
+      createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    expirePending(service);
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res.status).toBe('completed');
+    expect(res.song.youtubeId).toBe('yt123');
+    expect((service as any).pendingJobs.has('yt123')).toBe(false);
+    expect(httpService.post).not.toHaveBeenCalled();
+  });
+
+  it('expired pending job with the file missing fails without starting a download', async () => {
+    const { service, songCatalogService, songStreamService } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    expirePending(service);
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockResolvedValue(false);
+    const spy = jest.spyOn(service, 'createProcessJob');
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+    expect(spy).not.toHaveBeenCalled();
+    expect(await service.getJobStatus('yt123')).toEqual(res);
+  });
+
+  it('expired pending job without a row fails without a storage check', async () => {
+    const { service, songCatalogService, songStreamService } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    expirePending(service);
+    songCatalogService.findByYoutubeId.mockResolvedValue(null);
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+    expect(songStreamService.songFileExists).not.toHaveBeenCalled();
+  });
+
+  it('expired pending job keeps pending state when the storage check fails', async () => {
+    const { service, songCatalogService, songStreamService } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    expirePending(service);
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockRejectedValue(new Error('net down'));
+
+    const err = await service.getJobStatus('yt123').catch((e) => e);
+
+    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect((service as any).pendingJobs.has('yt123')).toBe(true);
+    expect((service as any).failedJobsById.has('yt123')).toBe(false);
+  });
+
+  it('busy job whose worker returns not_found resolves from storage (file present)', async () => {
+    const { service, httpService, songCatalogService, songStreamService } =
+      createService();
+    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
+    httpService.get.mockReturnValue(of({ data: { status: 'not_found' } }));
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res.status).toBe('completed');
+    expect(res.song.youtubeId).toBe('yt123');
+    expect((service as any).busyJobs.has('yt123')).toBe(false);
+  });
+
+  it('busy job whose worker returns not_found fails when the file is missing', async () => {
+    const { service, httpService, songCatalogService, songStreamService } =
+      createService();
+    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
+    httpService.get.mockReturnValue(of({ data: { status: 'not_found' } }));
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockResolvedValue(false);
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_GENERAL,
+    });
+    expect(httpService.post).not.toHaveBeenCalled();
+  });
+
+  it('busy not_found keeps the job open when the storage check fails', async () => {
+    const { service, httpService, songCatalogService, songStreamService } =
+      createService();
+    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
+    httpService.get.mockReturnValue(of({ data: { status: 'not_found' } }));
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockRejectedValue(new Error('net down'));
+
+    const err = await service.getJobStatus('yt123').catch((e) => e);
+
+    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect((service as any).failedJobsById.has('yt123')).toBe(false);
+    expect((service as any).busyJobs.has('yt123')).toBe(true);
+  });
+
+  it('a new request retries an expired job', async () => {
+    const { service, httpService } = createService();
+    const data = makeJobData();
+    (service as any).pendingJobs.set('yt123', data);
+    expirePending(service);
+
+    const res = await service.createProcessJob(data);
+
+    expect(res).toEqual({ youtubeId: 'yt123' });
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    const enteredAt = (service as any).pendingJobsAt.get('yt123');
+    expect(Date.now() - enteredAt).toBeLessThan(5000);
+    expect(service.isDownloading('yt123')).toBe(true);
+    expect(await service.getJobStatus('yt123')).toEqual({
+      status: 'active',
+      song: null,
+    });
+  });
+
+  it('isDownloading is false for an expired pending job and stays read-only', () => {
+    const { service } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    expirePending(service);
+
+    expect(service.isDownloading('yt123')).toBe(false);
+    expect((service as any).pendingJobs.has('yt123')).toBe(true);
+    expect((service as any).failedJobsById.has('yt123')).toBe(false);
+  });
+
+  it('records the entry time when a busy job moves back to active', async () => {
+    const { service, httpService } = createService();
+    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
+    httpService.get.mockReturnValue(of({ data: { status: 'active' } }));
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res).toEqual({ status: 'active', song: null });
+    const enteredAt = (service as any).pendingJobsAt.get('yt123');
+    expect(Date.now() - enteredAt).toBeLessThan(5000);
+    expect(service.isDownloading('yt123')).toBe(true);
+  });
+});
+
+describe('SongJobsService safe failure messages', () => {
+  it('replaces a raw callback error with the general message', async () => {
+    const { service } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    service.handleWorkerCallback({
+      youtubeId: 'yt123',
+      status: 'failed',
+      error: 'Error: ENOENT /tmp/audio-123.m4a\n    at downloadAudio',
+    } as any);
+
+    expect(await service.getJobStatus('yt123')).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_GENERAL,
+    });
+  });
+
+  it('keeps safe callback messages', async () => {
+    const { service } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    service.handleWorkerCallback({
+      youtubeId: 'yt123',
+      status: 'failed',
+      error: DOWNLOAD_FAILED_TOO_LONG,
+    } as any);
+
+    expect(await service.getJobStatus('yt123')).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_TOO_LONG,
+    });
+  });
+
+  it('clears the message when the failure is cleared for a retry', async () => {
+    const { service } = createService();
+    (service as any).pendingJobs.set('yt123', makeJobData());
+    service.handleWorkerCallback({
+      youtubeId: 'yt123',
+      status: 'failed',
+      error: DOWNLOAD_FAILED_TIMEOUT,
+    } as any);
+    expect((service as any).failedMessages.get('yt123')).toBe(
+      DOWNLOAD_FAILED_TIMEOUT,
+    );
+
+    service.clearFailure('yt123');
+
+    expect((service as any).failedMessages.has('yt123')).toBe(false);
+  });
+
+  it('sanitizes the worker busy-poll failed message', async () => {
+    const { service, httpService } = createService();
+    (service as any).busyJobs.set('yt123', {
+      data: makeJobData(),
+      retryAfter: 15,
+      expiresAt: Date.now() - 1000,
+      workerFetchStatus: false,
+    });
+    httpService.get.mockReturnValue(
+      of({ data: { status: 'failed', message: 'ffmpeg: /tmp/audio.m4a: boom' } }),
+    );
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res).toEqual({
+      status: 'failed',
+      song: null,
+      message: DOWNLOAD_FAILED_GENERAL,
+    });
   });
 });

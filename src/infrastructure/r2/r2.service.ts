@@ -30,7 +30,11 @@ export class R2Service {
     });
   }
 
-  async uploadFileBuffer(buffer: Buffer, filename: string) {
+  async uploadFileBuffer(
+    buffer: Buffer,
+    filename: string,
+    options?: { abortSignal?: AbortSignal },
+  ) {
     const key = `songs/${filename}`;
 
     try {
@@ -41,7 +45,13 @@ export class R2Service {
         ContentType: 'audio/mp4',
       });
 
-      await this.s3.send(command);
+      // A single PUT is atomic: aborting cancels the request and leaves no
+      // partial object behind.
+      if (options?.abortSignal) {
+        await this.s3.send(command, { abortSignal: options.abortSignal });
+      } else {
+        await this.s3.send(command);
+      }
       return key;
     } catch (err) {
       console.error('R2 upload failed:', err);

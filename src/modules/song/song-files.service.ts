@@ -7,10 +7,12 @@ import {
 import * as fs from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
-import { spawn } from 'child_process';
+import { execSync, spawn } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { R2Service } from '../../infrastructure/r2/r2.service';
+import { YTDLP_FAILURE_MARKER } from './song-job.constants';
 import {
   buildLocalR2Key,
   closeValidatedMusicDir,
@@ -28,6 +30,171 @@ const ffmpegStatic = require('ffmpeg-static');
 
 const MAX_SONG_DURATION_SECONDS = 600;
 const MIN_SONG_DURATION_SECONDS = 30;
+
+/** Only a tail of yt-dlp stderr is kept, for the worker log and failures. */
+const MAX_YTDLP_STDERR_TAIL = 8192;
+
+/**
+ * App-specific parent for per-download temp folders: `<os.tmpdir()>/sonic-downloads/`.
+ * Every download gets its own folder inside it; stale folders from crashed
+ * jobs are removed on worker startup. Nothing outside this parent is touched.
+ */
+export const DOWNLOAD_TEMP_PARENT_NAME = 'sonic-downloads';
+
+export function getDownloadTempParent(): string {
+  return path.join(os.tmpdir(), DOWNLOAD_TEMP_PARENT_NAME);
+}
+
+/**
+ * Reject an unsafe download temp parent: a symlink, a non-directory, or —
+ * where ownership is available — one owned by another user or writable by
+ * group/other. Never chmods or deletes the parent; callers decide whether
+ * to skip (cleanup) or fail (job creation).
+ */
+export function assertDownloadTempParentSafe(
+  parent: string,
+  stats: fs.Stats,
+): void {
+  if (stats.isSymbolicLink()) {
+    throw new Error(`Unsafe download temp parent (symlink): ${parent}`);
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(`Unsafe download temp parent (not a directory): ${parent}`);
+  }
+  if (typeof process.getuid === 'function') {
+    if (stats.uid !== process.getuid()) {
+      throw new Error(`Unsafe download temp parent (owner mismatch): ${parent}`);
+    }
+    if ((stats.mode & 0o022) !== 0) {
+      throw new Error(
+        `Unsafe download temp parent (group/other writable): ${parent}`,
+      );
+    }
+  }
+}
+
+/**
+ * Return the validated download temp parent, creating a missing one with
+ * mode 0o700 (and validating it too). An already-existing parent — including
+ * one created concurrently — is validated instead of failing. Throws when
+ * the parent is unsafe, without writing anything.
+ */
+export async function ensureDownloadTempParent(): Promise<string> {
+  const parent = getDownloadTempParent();
+  let stats: fs.Stats;
+  try {
+    stats = await fs.lstat(parent);
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') throw err;
+    try {
+      await fs.mkdir(parent, { mode: 0o700 });
+    } catch (mkdirErr: any) {
+      if (mkdirErr?.code !== 'EEXIST') throw mkdirErr;
+    }
+    stats = await fs.lstat(parent);
+  }
+  assertDownloadTempParentSafe(parent, stats);
+  return parent;
+}
+
+/**
+ * Remove leftover per-download folders from a previous run. Only deletes
+ * entries directly inside the app-specific parent. Never throws: startup and
+ * jobs must not fail because of stale temp cleanup. An unsafe parent is
+ * warned about and skipped — never chmodded or deleted.
+ */
+export async function cleanupStaleDownloadDirs(): Promise<void> {
+  const parent = getDownloadTempParent();
+  try {
+    const stats = await fs.lstat(parent);
+    assertDownloadTempParentSafe(parent, stats);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return;
+    console.warn(
+      'Skipping stale download temp cleanup (unsafe parent):',
+      err?.message ?? err,
+    );
+    return;
+  }
+  let entries: string[];
+  try {
+    entries = await fs.readdir(parent);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return;
+    console.warn(
+      'Failed to list stale download temp dir:',
+      err?.message ?? err,
+    );
+    return;
+  }
+  const resolvedParent = path.resolve(parent);
+  for (const entry of entries) {
+    if (entry === '.' || entry === '..' || entry.length === 0) continue;
+    const candidate = path.resolve(resolvedParent, entry);
+    if (
+      candidate !== resolvedParent &&
+      !candidate.startsWith(resolvedParent + path.sep)
+    ) {
+      continue;
+    }
+    try {
+      await fs.remove(candidate);
+    } catch (err: any) {
+      console.warn(
+        `Failed to remove stale download temp dir ${entry}:`,
+        err?.message ?? err,
+      );
+    }
+  }
+}
+
+/**
+ * Stop a child process and everything it spawned. On POSIX the download child
+ * is started detached (its own process group), so SIGKILL to the group stops
+ * yt-dlp and its FFmpeg children together; this works on Termux, which is
+ * Linux. Falls back to a direct SIGKILL (and taskkill /T on Windows) when the
+ * group kill is unavailable. Never throws.
+ */
+export function killProcessTree(child: Pick<ChildProcess, 'pid' | 'kill'>): void {
+  const pid = child?.pid;
+  if (typeof pid === 'number' && pid > 0 && process.platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return;
+    } catch {
+      // Already exited, or no process group: fall through to a direct kill.
+    }
+  }
+  if (process.platform === 'win32' && typeof pid === 'number' && pid > 0) {
+    try {
+      execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore' });
+      return;
+    } catch {
+      // Fall through to a direct kill.
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // Already exited.
+  }
+}
+
+/** The rejection used when an abort wins: the signal reason, else a timeout. */
+function abortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason as unknown;
+  if (reason instanceof Error) return reason;
+  // controller.abort() with no argument rejects with a DOMException AbortError,
+  // which is not an Error instance in Node but carries the standard name.
+  if (
+    reason !== null &&
+    typeof reason === 'object' &&
+    (reason as { name?: unknown }).name === 'AbortError'
+  ) {
+    return reason as Error;
+  }
+  return new Error('Job timed out');
+}
 
 @Injectable()
 export class SongFilesService implements OnModuleInit {
@@ -85,6 +252,9 @@ export class SongFilesService implements OnModuleInit {
   }
 
   async onModuleInit() {
+    // Before accepting jobs: drop temp folders left behind by crashed jobs.
+    await cleanupStaleDownloadDirs();
+
     const isWindows = os.platform() === 'win32';
 
     // 1️⃣ Check if yt-dlp is already in the system path (e.g. Docker)
@@ -112,7 +282,10 @@ export class SongFilesService implements OnModuleInit {
     this.ytDlpWrap = new YTDlpWrap(binaryPath);
   }
 
-  async downloadAudio(videoId: string) {
+  async downloadAudio(videoId: string, options?: { signal?: AbortSignal }) {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+
     const url = `https://www.youtube.com/watch?v=${videoId}`;
     const localMode =
       this.configService.get<string>('STORAGE_MODE') === 'local';
@@ -128,8 +301,11 @@ export class SongFilesService implements OnModuleInit {
     // const filename = `${videoId}-${Date.now()}.m4a`
     const filename = `${videoId}.m4a`;
 
+    // Every download gets its own folder: all yt-dlp and FFmpeg output
+    // (partials, originals, converted audio) lands here and is removed below.
+    const jobDir = await this.createJobDir(videoId);
     // Use a temporary file for more reliable extraction (ffmpeg often needs a seekable output for headers)
-    const tempFilePath = path.join(os.tmpdir(), `${videoId}-${Date.now()}`);
+    const tempFilePath = path.join(jobDir, 'audio');
     const finalPath = `${tempFilePath}.m4a`;
 
     const ytDlpArgs = this.buildYtDlpArgs(url, tempFilePath);
@@ -145,13 +321,13 @@ export class SongFilesService implements OnModuleInit {
 
     try {
       // Execute download and extraction to the temporary file
-      await this.ytDlpWrap.execPromise(ytDlpArgs);
+      await this.execYtDlp(ytDlpArgs, signal);
 
       if (!fs.existsSync(finalPath)) {
         throw new Error('Extraction finished but output file was not found.');
       }
 
-      const duration = await this.extractDurationInSeconds(finalPath);
+      const duration = await this.extractDurationInSeconds(finalPath, signal);
 
       // 🛡️ Layer 4: Post-download Safety Net
       if (duration > MAX_SONG_DURATION_SECONDS) {
@@ -172,7 +348,10 @@ export class SongFilesService implements OnModuleInit {
 
 
       // ✅ ADD THIS — move moov atom to front for instant seek
-      await this.applyFaststart(finalPath, faststartPath);
+      await this.applyFaststart(finalPath, faststartPath, signal);
+
+      // Never store anything for an aborted job: temp cleanup below still runs.
+      signal?.throwIfAborted();
 
       if (localMode) {
         return await this.saveToLocalMusicFolder(
@@ -180,6 +359,7 @@ export class SongFilesService implements OnModuleInit {
           finalPath,
           faststartPath,
           duration,
+          signal,
         );
       }
 
@@ -189,12 +369,9 @@ export class SongFilesService implements OnModuleInit {
       // Read the file into a buffer to avoid Stream/Multipart Cloudflare 502 bugs
       // const fileBuffer = fs.readFileSync(finalPath);
       const fileBuffer = fs.readFileSync(faststartPath); // ← read faststart file
-      const key = await this.r2Service.uploadFileBuffer(fileBuffer, filename);
-
-      // Cleanup the temporary file
-      await fs.remove(finalPath).catch((err) => console.warn('Failed to cleanup temp file:', err));
-      await fs.remove(faststartPath).catch((err) => console.warn('Failed to cleanup faststart file:', err));
-
+      const key = await this.r2Service.uploadFileBuffer(fileBuffer, filename, {
+        abortSignal: signal,
+      });
 
       return {
         success: true,
@@ -204,22 +381,93 @@ export class SongFilesService implements OnModuleInit {
     } catch (err: any) {
       console.error('❌ Audio Download/Upload failed:', err.message);
 
-      // Attempt cleanup if file exists
-      if (fs.existsSync(finalPath)) {
-        await fs.remove(finalPath).catch(() => { });
-      }
-      // also cleanup faststart file if it exists
-      if (fs.existsSync(faststartPath)) {
-        await fs.remove(faststartPath).catch(() => { });
-      }
-
-
-
       throw new HttpException(
         `Failed to process audio: ${err.message}`,
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
+    } finally {
+      // Runs only after the awaited processes above have stopped. A failed
+      // cleanup must never replace the job result. Stored files (R2 object or
+      // ~/songs file) are never deleted here, so a retry can find them.
+      await fs
+        .remove(jobDir)
+        .catch((err) => console.warn('Failed to cleanup temp dir:', err));
     }
+  }
+
+  private async createJobDir(videoId: string): Promise<string> {
+    const parent = await ensureDownloadTempParent();
+    const safeId =
+      videoId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'job';
+    return fs.mkdtemp(path.join(parent, `job-${safeId}-`));
+  }
+
+  /**
+   * Run yt-dlp detached (its own process group on POSIX) with our own abort
+   * handling. yt-dlp-wrap is only used to fetch the binary and resolve its
+   * path: its exec helpers are not used because execFile does not forward
+   * `detached` to spawn, and its abortSignal only kills direct children
+   * without waiting. An abort SIGKILLs the whole group (yt-dlp plus its
+   * FFmpeg children), then this still awaits the process close so the caller
+   * resumes only after everything stopped. stdout is ignored so the download
+   * can never block on a full pipe; only a tail of stderr is kept, and it is
+   * included in the failure message for the worker log.
+   */
+  private async execYtDlp(
+    args: string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    const child = spawn(this.ytDlpWrap.getBinaryPath(), args, {
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderrTail = '';
+    child.stderr?.on('data', (chunk) => {
+      stderrTail =
+        `${stderrTail}${chunk.toString()}`.slice(-MAX_YTDLP_STDERR_TAIL);
+    });
+    child.stderr?.on('error', () => {});
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => killProcessTree(child);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      child.on('error', (error) => {
+        settle(() =>
+          signal?.aborted ? reject(abortError(signal)) : reject(error),
+        );
+      });
+      child.on('close', (code, closeSignal) => {
+        settle(() => {
+          // An abort wins over any exit error; otherwise report the
+          // real failure.
+          if (signal?.aborted) {
+            reject(abortError(signal));
+            return;
+          }
+          if (code === 0) {
+            resolve();
+            return;
+          }
+          const outcome =
+            code === null ? `signal ${closeSignal}` : `code ${code}`;
+          const tail = stderrTail.trim();
+          reject(
+            new Error(
+              tail
+                ? `${YTDLP_FAILURE_MARKER} (${outcome}):\n${tail}`
+                : `${YTDLP_FAILURE_MARKER} (${outcome})`,
+            ),
+          );
+        });
+      });
+    });
   }
 
   /**
@@ -237,7 +485,10 @@ export class SongFilesService implements OnModuleInit {
     finalPath: string,
     faststartPath: string,
     duration: number,
+    signal?: AbortSignal,
   ) {
+    // Never store anything for an aborted job.
+    signal?.throwIfAborted();
     ensureLocalMusicDir();
     const handle = openValidatedMusicDir();
     try {
@@ -281,40 +532,73 @@ export class SongFilesService implements OnModuleInit {
     }
   }
 
-  private extractDurationInSeconds(filePath: string): Promise<number> {
+  private async extractDurationInSeconds(
+    filePath: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const ffmpegProcess = spawn(this.getFfmpegPath(), ['-i', filePath]);
       let stderr = '';
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => {
+        try {
+          ffmpegProcess.kill('SIGKILL');
+        } catch {
+          // Already exited; the close handler below still runs.
+        }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
 
       ffmpegProcess.stderr.on('data', (chunk) => {
         stderr += chunk.toString();
       });
 
       ffmpegProcess.on('error', (error) => {
-        reject(error);
+        settle(() =>
+          signal?.aborted ? reject(abortError(signal)) : reject(error),
+        );
       });
 
       ffmpegProcess.on('close', () => {
-        const match = stderr.match(
-          /Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/,
-        );
+        settle(() => {
+          // An abort wins even if ffmpeg already printed a duration.
+          if (signal?.aborted) {
+            reject(abortError(signal));
+            return;
+          }
+          const match = stderr.match(
+            /Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/,
+          );
 
-        if (!match) {
-          reject(new Error('Failed to extract duration from processed audio.'));
-          return;
-        }
+          if (!match) {
+            reject(new Error('Failed to extract duration from processed audio.'));
+            return;
+          }
 
-        const hours = Number(match[1]);
-        const minutes = Number(match[2]);
-        const seconds = Number(match[3]);
+          const hours = Number(match[1]);
+          const minutes = Number(match[2]);
+          const seconds = Number(match[3]);
 
-        resolve(Math.round(hours * 3600 + minutes * 60 + seconds));
+          resolve(Math.round(hours * 3600 + minutes * 60 + seconds));
+        });
       });
     });
   }
 
   // ✅ ADD THIS METHOD
-  private applyFaststart(inputPath: string, outputPath: string): Promise<void> {
+  private async applyFaststart(
+    inputPath: string,
+    outputPath: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const ffmpegProcess = spawn(this.getFfmpegPath(), [
         '-i', inputPath,
@@ -325,18 +609,45 @@ export class SongFilesService implements OnModuleInit {
       ]);
 
       let stderr = '';
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => {
+        try {
+          ffmpegProcess.kill('SIGKILL');
+        } catch {
+          // Already exited; the close handler below still runs.
+        }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       ffmpegProcess.stderr.on('data', (chunk) => {
         stderr += chunk.toString();
       });
 
-      ffmpegProcess.on('error', reject);
+      ffmpegProcess.on('error', (error) => {
+        settle(() =>
+          signal?.aborted ? reject(abortError(signal)) : reject(error),
+        );
+      });
       ffmpegProcess.on('close', (code) => {
-        if (code === 0) {
-          console.log(`[faststart] moov atom moved to front for ${outputPath}`);
-          resolve();
-        } else {
-          reject(new Error(`ffmpeg faststart failed with code ${code}: ${stderr}`));
-        }
+        settle(() => {
+          // An abort wins even if ffmpeg already exited 0.
+          if (signal?.aborted) {
+            reject(abortError(signal));
+            return;
+          }
+          if (code === 0) {
+            console.log(`[faststart] moov atom moved to front for ${outputPath}`);
+            resolve();
+          } else {
+            reject(new Error(`ffmpeg faststart failed with code ${code}: ${stderr}`));
+          }
+        });
       });
     });
   }

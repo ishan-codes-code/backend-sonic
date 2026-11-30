@@ -77,10 +77,13 @@ missing, swapped, or otherwise unsafe fails instead of falling back.
 Saving a local setup first creates `~/songs` and verifies write, read, and
 delete with a probe file that is removed afterwards; the save fails with a
 clear error when the folder cannot be used, and there is no fallback folder.
-Downloads keep the existing download, duration, and faststart steps, then the
-finished file is copied to a temporary file inside `~/songs` and atomically
-renamed to its final name; the song is marked ready only after the rename,
-temporary files are cleaned up on failure, and local mode makes no R2 calls.
+Downloads keep the existing download, duration, and faststart steps, each in
+its own folder under `<os.tmpdir()>/sonic-downloads` with a 180 s abort
+timeout, then the finished file is copied to a temporary file inside `~/songs`
+and atomically renamed to its final name; the song is marked ready only after
+the rename, the download folder is cleaned up on success, failure, or abort,
+and local mode makes no R2 calls. Failures report one fixed safe message (see
+`PR_DESCRIPTION.md`); the full error stays in the worker log.
 
 A database row alone never means a local song is ready. When a file is
 missing, every play path (direct play, metadata play, playlist tracks, and
