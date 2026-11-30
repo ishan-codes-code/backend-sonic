@@ -2,6 +2,11 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { localSongFileExists } from '../../../infrastructure/storage/local-storage';
 import { SongStreamService } from '../../../modules/song/song-stream.service';
 import {
+  DOWNLOAD_FAILED_GENERAL,
+  DOWNLOAD_FAILED_TIMEOUT,
+  DOWNLOAD_FAILED_UNAVAILABLE,
+} from '../../../modules/song/song-job.constants';
+import {
   isUniqueViolation,
   SongProcessorService,
 } from './song-processor.service';
@@ -103,7 +108,7 @@ describe('SongProcessorService duplicate handling', () => {
 
     await expect((service as any).processJob(JOB)).resolves.toBeUndefined();
 
-    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('vid123');
+    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('vid123', { signal: undefined });
     expect(songCatalogService.create).not.toHaveBeenCalled();
     expect(songCatalogService.updateR2Key).toHaveBeenCalledWith(
       'vid123',
@@ -267,7 +272,7 @@ describe('SongProcessorService local mode', () => {
 
     await expect((service as any).processJob(JOB)).resolves.toBeUndefined();
 
-    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('vid123');
+    expect(songFilesService.downloadAudio).toHaveBeenCalledWith('vid123', { signal: undefined });
     expect(songCatalogService.create).not.toHaveBeenCalled();
     expect(r2Service.fileExists).not.toHaveBeenCalled();
     expect(r2Service.listAllKeys).not.toHaveBeenCalled();
@@ -288,7 +293,7 @@ describe('SongProcessorService retry after failure', () => {
     });
     (service as any).failedJobs.add('vid123');
 
-    expect(service.getQueueStatus('vid123')).toEqual({ status: 'failed' });
+    expect(service.getQueueStatus('vid123')).toEqual({ status: 'failed', message: DOWNLOAD_FAILED_GENERAL });
 
     const res = await service.handle(JOB as any);
 
@@ -336,5 +341,176 @@ describe('isUniqueViolation', () => {
     const cyclic: any = { message: 'loop' };
     cyclic.cause = cyclic;
     expect(isUniqueViolation(cyclic)).toBe(false);
+  });
+});
+
+describe('SongProcessorService abort timeout', () => {
+  const sleep = (ms: number) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function waitFor(
+    condition: () => boolean,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    const start = Date.now();
+    while (!condition()) {
+      if (Date.now() - start > timeoutMs) {
+        throw new Error('timed out waiting for condition');
+      }
+      await sleep(10);
+    }
+  }
+
+  it('aborts a stuck job, saves nothing, and frees the slot only after it stops', async () => {
+    let slowAbortedAt = 0;
+    let slowRejectedAt = 0;
+    let fastStartedAt = 0;
+    const downloadAudio = jest.fn(
+      async (youtubeId: string, options?: { signal?: AbortSignal }) => {
+        if (youtubeId === 'fast2') {
+          fastStartedAt = Date.now();
+          return { success: true, r2Key: 'songs/fast2.m4a', duration: 200 };
+        }
+        // slow1: hangs until aborted, then takes a while to "stop"
+        // (process kill + close), like a real yt-dlp shutdown.
+        await new Promise<void>((_resolve, reject) => {
+          const signal = options?.signal;
+          if (!signal) {
+            reject(new Error('no abort signal'));
+            return;
+          }
+          signal.addEventListener(
+            'abort',
+            () => {
+              slowAbortedAt = Date.now();
+              setTimeout(() => {
+                slowRejectedAt = Date.now();
+                reject(
+                  signal.reason instanceof Error
+                    ? signal.reason
+                    : new Error('aborted'),
+                );
+              }, 150);
+            },
+            { once: true },
+          );
+        });
+        throw new Error('unreachable');
+      },
+    );
+    const { service, songCatalogService, artistService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+      songFileExists: jest.fn().mockResolvedValue(true),
+      downloadAudio,
+      create: jest
+        .fn()
+        .mockImplementation(async (row: any) => ({
+          id: `song-${row.youtubeId}`,
+          ...row,
+        })),
+      updateR2Key: jest.fn(),
+    });
+    (service as any).JOB_TIMEOUT_MS = 50;
+
+    const job1 = { ...JOB, youtubeId: 'slow1' };
+    const job2 = { ...JOB, youtubeId: 'fast2' };
+    await service.handle(job1 as any);
+    const second = await service.handle(job2 as any);
+    expect(second.status).toBe('waiting');
+    expect(downloadAudio).toHaveBeenCalledWith(
+      'slow1',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+
+    // The abort has fired but the job has not stopped yet: the slot must
+    // still be held (a Promise.race would have freed it already).
+    await waitFor(() => slowAbortedAt > 0);
+    expect(
+      (service as any).queue.map((item: any) => item.data.youtubeId),
+    ).toEqual(['slow1', 'fast2']);
+    expect((service as any).queue[1].status).toBe('waiting');
+    expect((service as any).failedJobs.has('slow1')).toBe(false);
+    expect(fastStartedAt).toBe(0);
+
+    // The timeout ends as failed with the timeout message, never completed.
+    await waitFor(() => (service as any).failedJobs.has('slow1'));
+    expect(service.getQueueStatus('slow1')).toEqual({
+      status: 'failed',
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+
+    // The next job starts only after the aborted one fully stopped, then the
+    // queue drains normally.
+    await waitFor(() => fastStartedAt > 0);
+    expect(fastStartedAt).toBeGreaterThanOrEqual(slowRejectedAt);
+    await waitFor(() => (service as any).queue.length === 0);
+
+    // Nothing was saved for the aborted job.
+    for (const call of songCatalogService.create.mock.calls) {
+      expect(call[0].youtubeId).not.toBe('slow1');
+    }
+    for (const call of songCatalogService.updateR2Key.mock.calls) {
+      expect(call[0]).not.toBe('slow1');
+    }
+    for (const call of artistService.linkArtistsToSong.mock.calls) {
+      expect(call[0]).not.toBe('song-slow1');
+    }
+  });
+
+  it('processJob with an aborted signal saves nothing', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      (service as any).processJob(JOB, controller.signal),
+    ).rejects.toThrow();
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
+    expect(songCatalogService.create).not.toHaveBeenCalled();
+    expect(songCatalogService.updateR2Key).not.toHaveBeenCalled();
+  });
+
+  it('stores the safe failure message and clears it for a retry', async () => {
+    const { service } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+      downloadAudio: jest
+        .fn()
+        .mockRejectedValue(
+          new Error('ERROR: [youtube] x: Video unavailable'),
+        ),
+    });
+    (service as any).JOB_TIMEOUT_MS = 10_000;
+
+    await service.handle(JOB as any);
+    await waitFor(() => (service as any).failedJobs.has('vid123'));
+
+    expect(service.getQueueStatus('vid123')).toEqual({
+      status: 'failed',
+      message: DOWNLOAD_FAILED_UNAVAILABLE,
+    });
+
+    service.clearFailure('vid123');
+    expect((service as any).failedMessages.has('vid123')).toBe(false);
+    expect(service.getQueueStatus('vid123')).toEqual({ status: 'not_found' });
+  });
+
+  it('keeps wait estimates on 60s active + 45s waiting, not the 180s limit', () => {
+    const { service } = createService({});
+    expect((service as any).JOB_TIMEOUT_MS).toBe(180_000);
+    (service as any).queue.push(
+      {
+        data: { ...JOB, youtubeId: 'a' },
+        status: 'active',
+        startedAt: Date.now(),
+      },
+      { data: { ...JOB, youtubeId: 'w1' }, status: 'waiting' },
+      { data: { ...JOB, youtubeId: 'w2' }, status: 'waiting' },
+    );
+
+    expect(service.getRetryAfterForJob('a')).toBe(60);
+    expect(service.getRetryAfterForJob('w1')).toBe(60);
+    expect(service.getRetryAfterForJob('w2')).toBe(105);
   });
 });

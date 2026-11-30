@@ -1,9 +1,15 @@
 import * as fs from 'fs-extra';
 import * as os from 'os';
 import * as path from 'path';
+import { spawn } from 'child_process';
 import { ConfigService } from '@nestjs/config';
 import { R2Service } from '../../infrastructure/r2/r2.service';
-import { SongFilesService } from './song-files.service';
+import {
+  SongFilesService,
+  cleanupStaleDownloadDirs,
+  getDownloadTempParent,
+  killProcessTree,
+} from './song-files.service';
 
 const ffmpegStatic = require('ffmpeg-static');
 
@@ -232,5 +238,283 @@ describe('SongFilesService downloadAudio forwards the fixed args', () => {
     expect(args[flagIndex + 1]).toBe(ffmpegStatic as string);
     expect(args).not.toContain('--extractor-args');
     expect(args.join(' ')).not.toContain('player_client');
+  });
+});
+
+describe('SongFilesService abort and temp dirs', () => {
+  const fsExtra = jest.requireActual('fs-extra') as typeof fs;
+  const osActual = jest.requireActual('os') as typeof os;
+  const itPosix = process.platform === 'win32' ? it.skip : it;
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function isDead(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  async function waitFor(
+    condition: () => boolean,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    const start = Date.now();
+    while (!condition()) {
+      if (Date.now() - start > timeoutMs) {
+        throw new Error('timed out waiting for condition');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  /** Job folders created for one video id (unique per test). */
+  function jobEntriesFor(videoId: string): string[] {
+    const parent = getDownloadTempParent();
+    if (!fsExtra.existsSync(parent)) return [];
+    return fsExtra
+      .readdirSync(parent)
+      .filter((entry) => entry.startsWith(`job-${videoId}-`));
+  }
+
+  function r2ModeService() {
+    const configService = {
+      get: (key: string) =>
+        key === 'YTDLP_COOKIES_PATH'
+          ? path.join(
+              os.tmpdir(),
+              `sonic-missing-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`,
+            )
+          : undefined,
+    } as unknown as ConfigService;
+    const r2Service = {
+      uploadFileBuffer: jest.fn().mockResolvedValue('songs/x.m4a'),
+    } as unknown as R2Service;
+    const service = new SongFilesService(r2Service, configService);
+    return { service, r2Service };
+  }
+
+  itPosix('killProcessTree stops the process and its grandchildren', async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        'const {spawn}=require("child_process");' +
+          'const g=spawn("sleep",["60"],{stdio:"ignore"});' +
+          'console.log(g.pid);setInterval(()=>{},1000);',
+      ],
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    try {
+      const grandchildPid = await new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('no grandchild pid')),
+          5000,
+        );
+        child.stdout!.on('data', (chunk) => {
+          const pid = Number(String(chunk).trim());
+          if (Number.isInteger(pid) && pid > 0) {
+            clearTimeout(timer);
+            resolve(pid);
+          }
+        });
+        child.on('error', reject);
+      });
+
+      const closed = new Promise<string>((resolve) => {
+        child.on('close', () => resolve('closed'));
+        setTimeout(() => resolve('timeout'), 5000);
+      });
+      killProcessTree(child);
+
+      expect(await closed).toBe('closed');
+      expect(isDead(child.pid!)).toBe(true);
+      // The reparented grandchild is reaped asynchronously.
+      await waitFor(() => isDead(grandchildPid));
+    } finally {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Already stopped.
+      }
+    }
+  });
+
+  itPosix('execYtDlp aborts a running download and waits for it to stop', async () => {
+    const { service } = r2ModeService();
+    const execPromise = jest.fn((args: string[], options: any) => {
+      const child = spawn('sleep', ['30'], options);
+      const pending = new Promise((resolve, reject) => {
+        child.on('close', (code: number) =>
+          code === 0 ? resolve('') : reject(new Error(`exit ${code}`)),
+        );
+      }) as any;
+      pending.ytDlpProcess = child;
+      return pending;
+    });
+    (service as any).ytDlpWrap = { execPromise };
+
+    const controller = new AbortController();
+    const pending = (service as any).execYtDlp(
+      ['dummy-arg'],
+      controller.signal,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const child = execPromise.mock.results[0].value.ytDlpProcess;
+    expect(isDead(child.pid)).toBe(false);
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await waitFor(() => isDead(child.pid));
+
+    // yt-dlp starts detached (its own process group); yt-dlp-wrap's
+    // abortSignal is not used (only args + options are passed).
+    expect(execPromise.mock.calls[0][1]).toEqual({ detached: true });
+    expect(execPromise.mock.calls[0].length).toBe(2);
+  });
+
+  it('ffmpeg helpers reject immediately when already aborted', async () => {
+    const service = createService({});
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      (service as any).extractDurationInSeconds(
+        '/nope.m4a',
+        controller.signal,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      (service as any).applyFaststart('/a', '/b', controller.signal),
+    ).rejects.toThrow();
+  });
+
+  itPosix('ffmpeg helpers kill their process on abort', async () => {
+    const service = createService({});
+    const script = path.join(
+      os.tmpdir(),
+      `sonic-fake-ffmpeg-${Date.now()}-${process.pid}.sh`,
+    );
+    fsExtra.writeFileSync(script, '#!/bin/sh\nexec sleep 30\n');
+    fsExtra.chmodSync(script, 0o755);
+    try {
+      jest.spyOn(service as any, 'getFfmpegPath').mockReturnValue(script);
+      const first = new AbortController();
+      const second = new AbortController();
+      const durationPending = (service as any).extractDurationInSeconds(
+        '/nope.m4a',
+        first.signal,
+      );
+      const faststartPending = (service as any).applyFaststart(
+        '/a',
+        '/b',
+        second.signal,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      first.abort();
+      second.abort();
+      await expect(durationPending).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      await expect(faststartPending).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+    } finally {
+      await fsExtra.remove(script).catch(() => {});
+    }
+  });
+
+  it('downloadAudio keeps all output in one job folder and removes it on success', async () => {
+    const videoId = 'tmpclean1';
+    const { service, r2Service } = r2ModeService();
+    const execPromise = jest.fn(async (args: string[]) => {
+      const tempBase = args[args.indexOf('-o') + 1] as string;
+      fsExtra.writeFileSync(`${tempBase}.m4a`, 'downloaded-bytes');
+      fsExtra.writeFileSync(`${tempBase}.m4a.part`, 'partial-bytes');
+    });
+    (service as any).ytDlpWrap = { execPromise };
+    jest
+      .spyOn(service as any, 'extractDurationInSeconds')
+      .mockResolvedValue(120);
+    jest
+      .spyOn(service as any, 'applyFaststart')
+      .mockImplementation(async (_input: string, output: string) => {
+        fsExtra.writeFileSync(output, 'faststart-bytes');
+      });
+
+    const result = await service.downloadAudio(videoId);
+
+    expect(result).toEqual({
+      success: true,
+      r2Key: 'songs/x.m4a',
+      duration: 120,
+    });
+    expect(r2Service.uploadFileBuffer).toHaveBeenCalledTimes(1);
+    const args = execPromise.mock.calls[0][0] as string[];
+    const tempBase = args[args.indexOf('-o') + 1] as string;
+    expect(tempBase.startsWith(getDownloadTempParent() + path.sep)).toBe(true);
+    const pathsIndex = args.indexOf('--paths');
+    expect(pathsIndex).toBeGreaterThanOrEqual(0);
+    expect(args[pathsIndex + 1].startsWith('temp:')).toBe(true);
+    expect(jobEntriesFor(videoId)).toEqual([]);
+  });
+
+  it('downloadAudio removes the job folder on failure', async () => {
+    const videoId = 'tmpclean2';
+    const { service } = r2ModeService();
+    (service as any).ytDlpWrap = {
+      execPromise: jest.fn().mockRejectedValue(new Error('yt-dlp exploded')),
+    };
+
+    await expect(service.downloadAudio(videoId)).rejects.toThrow(
+      /Failed to process audio/,
+    );
+    expect(jobEntriesFor(videoId)).toEqual([]);
+  });
+
+  it('an aborted download stores nothing and leaves no job folder', async () => {
+    const videoId = 'tmpclean3';
+    const { service, r2Service } = r2ModeService();
+    const execPromise = jest.fn();
+    (service as any).ytDlpWrap = { execPromise };
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      service.downloadAudio(videoId, { signal: controller.signal }),
+    ).rejects.toThrow();
+    expect(execPromise).not.toHaveBeenCalled();
+    expect(r2Service.uploadFileBuffer).not.toHaveBeenCalled();
+    expect(jobEntriesFor(videoId)).toEqual([]);
+  });
+
+  it('cleanupStaleDownloadDirs removes leftovers but nothing outside the parent', async () => {
+    // Isolate from parallel workers via a fake tmpdir.
+    const fakeTmp = fsExtra.mkdtempSync(
+      path.join(os.tmpdir(), 'sonic-stale-tmp-'),
+    );
+    jest.spyOn(osActual, 'tmpdir').mockReturnValue(fakeTmp);
+    try {
+      const parent = getDownloadTempParent();
+      const staleDir = path.join(parent, `job-stale-${Date.now()}-x`);
+      await fsExtra.ensureDir(staleDir);
+      await fsExtra.writeFile(path.join(staleDir, 'audio.m4a.part'), 'x');
+      const outside = path.join(fakeTmp, 'outside-keep');
+      await fsExtra.ensureDir(outside);
+      await fsExtra.writeFile(path.join(outside, 'keep.txt'), 'keep');
+
+      await cleanupStaleDownloadDirs();
+
+      expect(fsExtra.existsSync(staleDir)).toBe(false);
+      expect(
+        fsExtra.readFileSync(path.join(outside, 'keep.txt'), 'utf8'),
+      ).toBe('keep');
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
   });
 });

@@ -179,6 +179,36 @@ describe('R2Service.listKeysWithSizes', () => {
   });
 });
 
+describe('R2Service.uploadFileBuffer', () => {
+  it('passes abortSignal through so a timeout aborts the upload', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const service = createService(send);
+    const controller = new AbortController();
+
+    const key = await service.uploadFileBuffer(
+      Buffer.from('audio'),
+      'abc.m4a',
+      { abortSignal: controller.signal },
+    );
+
+    expect(key).toBe('songs/abc.m4a');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toEqual({
+      abortSignal: controller.signal,
+    });
+  });
+
+  it('sends without options when no signal is given', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const service = createService(send);
+
+    await service.uploadFileBuffer(Buffer.from('audio'), 'abc.m4a');
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0].length).toBe(1);
+  });
+});
+
 describe('R2Service.deleteFile', () => {
   it('deletes one key', async () => {
     const send = jest.fn().mockResolvedValue({});
