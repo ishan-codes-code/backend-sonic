@@ -1,3 +1,4 @@
+import { HttpException, HttpStatus } from '@nestjs/common';
 import {
   DOWNLOAD_FAILED_BLOCKED,
   DOWNLOAD_FAILED_GENERAL,
@@ -121,6 +122,37 @@ describe('classifyDownloadError', () => {
         'ERROR: Sign in to confirm you’re not a bot',
     );
     expect(classifyDownloadError(err)).toBe(DOWNLOAD_FAILED_BLOCKED);
+  });
+
+  it('classifies a wrapped yt-dlp failure from its ERROR: lines only', () => {
+    // As produced by downloadAudio wrapping an execYtDlp failure: the
+    // "timed out" warning must not win over the ERROR: line.
+    const err = new HttpException(
+      'Failed to process audio: yt-dlp failed (code 1):\n' +
+        'WARNING: connection timed out, retrying\n' +
+        'ERROR: [youtube] abc: Private video',
+      HttpStatus.INTERNAL_SERVER_ERROR,
+    );
+    expect(classifyDownloadError(err)).toBe(DOWNLOAD_FAILED_UNAVAILABLE);
+  });
+
+  it('maps a wrapped yt-dlp failure without ERROR: lines to general', () => {
+    const err = new HttpException(
+      'Failed to process audio: yt-dlp failed (code 1):\n' +
+        '[download] 50%\n' +
+        'WARNING: connection timed out, retrying',
+      HttpStatus.INTERNAL_SERVER_ERROR,
+    );
+    expect(classifyDownloadError(err)).toBe(DOWNLOAD_FAILED_GENERAL);
+  });
+
+  it('maps ENOSPC in a yt-dlp ERROR: line to storage', () => {
+    const err = new HttpException(
+      'Failed to process audio: yt-dlp failed (code 1):\n' +
+        'ERROR: [download] ENOSPC: no space left on device',
+      HttpStatus.INTERNAL_SERVER_ERROR,
+    );
+    expect(classifyDownloadError(err)).toBe(DOWNLOAD_FAILED_STORAGE);
   });
 
   it('reads the cause chain and falls back to the general message', () => {

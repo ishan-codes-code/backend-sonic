@@ -12,6 +12,7 @@ import type { ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { R2Service } from '../../infrastructure/r2/r2.service';
+import { YTDLP_FAILURE_MARKER } from './song-job.constants';
 import {
   buildLocalR2Key,
   closeValidatedMusicDir,
@@ -397,8 +398,8 @@ export class SongFilesService implements OnModuleInit {
           reject(
             new Error(
               tail
-                ? `yt-dlp failed (${outcome}):\n${tail}`
-                : `yt-dlp failed (${outcome})`,
+                ? `${YTDLP_FAILURE_MARKER} (${outcome}):\n${tail}`
+                : `${YTDLP_FAILURE_MARKER} (${outcome})`,
             ),
           );
         });

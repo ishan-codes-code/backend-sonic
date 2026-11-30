@@ -52,6 +52,13 @@ export const DOWNLOAD_FAILURE_MESSAGES = [
 export type DownloadFailureMessage =
   (typeof DOWNLOAD_FAILURE_MESSAGES)[number];
 
+/**
+ * Marks a yt-dlp process failure in its error message. The launcher puts it
+ * there and downloadAudio's wrap preserves message text, so the classifier
+ * can reliably tell yt-dlp failures from our own errors even after wrapping.
+ */
+export const YTDLP_FAILURE_MARKER = 'yt-dlp failed';
+
 export function isDownloadFailureMessage(
   value: unknown,
 ): value is DownloadFailureMessage {
@@ -77,7 +84,16 @@ export function toSafeFailureMessage(value: unknown): DownloadFailureMessage {
  * message.
  */
 export function classifyDownloadError(error: unknown): DownloadFailureMessage {
-  const text = collectErrorText(error);
+  // A yt-dlp process failure is classified only from its stderr ERROR:
+  // lines: every match below, including timeout and storage, reads those
+  // lines, and without any ERROR: line the failure is general. Our own
+  // errors keep matching on the full error text.
+  const ytDlpFailure = isYtDlpProcessFailure(error);
+  const errorLines = ytDlpFailure ? collectYtDlpErrorLines(error) : '';
+  if (ytDlpFailure && !errorLines) {
+    return DOWNLOAD_FAILED_GENERAL;
+  }
+  const text = ytDlpFailure ? errorLines : collectErrorText(error);
 
   if (
     hasErrorName(error, ['AbortError', 'TimeoutError']) ||
@@ -149,6 +165,27 @@ export function classifyDownloadError(error: unknown): DownloadFailureMessage {
 
 function includesAny(text: string, needles: string[]): boolean {
   return needles.some((needle) => text.includes(needle));
+}
+
+/** True when the error or its cause chain carries a yt-dlp failure marker. */
+function isYtDlpProcessFailure(error: unknown): boolean {
+  if (typeof error === 'string') {
+    return error.includes(YTDLP_FAILURE_MARKER);
+  }
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const record = current as { message?: unknown; cause?: unknown };
+    if (
+      typeof record.message === 'string' &&
+      record.message.includes(YTDLP_FAILURE_MARKER)
+    ) {
+      return true;
+    }
+    current = record.cause;
+  }
+  return false;
 }
 
 function hasErrorName(error: unknown, names: string[]): boolean {
