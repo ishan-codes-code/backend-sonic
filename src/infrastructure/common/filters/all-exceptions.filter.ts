@@ -160,10 +160,14 @@ export function stackFrameLines(exception: unknown): string | undefined {
   return frames.length > 0 ? frames.join('\n') : undefined;
 }
 
-/** Redact credentials from a logged message: URL userinfo and key=value secrets. */
+/**
+ * Replace every URL or connection string with [redacted-url] — host, path,
+ * and query included — and redact key=value secrets (passwords, tokens) that
+ * appear outside URLs.
+ */
 export function redactSecrets(text: string): string {
   return text
-    .replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/\s]+)@/g, '$1***@')
+    .replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"`]+/g, '[redacted-url]')
     .replace(
       /((?:password|passwd|pwd|token|secret|api[_-]?key)\s*[:=]\s*)([^\s;,}\]]+)/gi,
       '$1[redacted]',

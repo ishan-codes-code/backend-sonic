@@ -69,9 +69,12 @@ export function toSafeFailureMessage(value: unknown): DownloadFailureMessage {
 }
 
 /**
- * Classify a worker download error into one safe message. Matches on the
- * error text and its cause chain (case-insensitive); anything unrecognized
- * becomes the general message.
+ * Classify a worker download error into one safe message. Our own errors
+ * (timeout, duration, storage) match on the full error text; yt-dlp output
+ * is classified only from stderr lines starting with "ERROR:", so the
+ * command, arguments, paths, and warnings can never misclassify (e.g. a path
+ * containing "429" stays general). Anything unrecognized becomes the general
+ * message.
  */
 export function classifyDownloadError(error: unknown): DownloadFailureMessage {
   const text = collectErrorText(error);
@@ -97,29 +100,22 @@ export function classifyDownloadError(error: unknown): DownloadFailureMessage {
       'local file',
       'unsafemusicdir',
       'storage failed',
+      'enospc',
+      'no space left on device',
     ])
   ) {
     return DOWNLOAD_FAILED_STORAGE;
   }
-  if (
-    includesAny(text, [
-      'video unavailable',
-      'private video',
-      'this video is no longer',
-      'has been removed',
-      'has been deleted',
-      'video has been removed',
-      'account terminated',
-      'not available',
-      'unavailable',
-    ])
-  ) {
-    return DOWNLOAD_FAILED_UNAVAILABLE;
+
+  // yt-dlp failures: only ERROR: lines count, bot blocks before unavailability.
+  // Without any ERROR: line the failure is not a recognized yt-dlp error.
+  const ytDlpErrors = collectYtDlpErrorLines(error);
+  if (!ytDlpErrors) {
+    return DOWNLOAD_FAILED_GENERAL;
   }
   if (
-    includesAny(text, [
+    includesAny(ytDlpErrors, [
       'http error 429',
-      '429',
       'too many requests',
       'rate-limit',
       'rate limit',
@@ -134,6 +130,19 @@ export function classifyDownloadError(error: unknown): DownloadFailureMessage {
     ])
   ) {
     return DOWNLOAD_FAILED_BLOCKED;
+  }
+  if (
+    includesAny(ytDlpErrors, [
+      'video unavailable',
+      'private video',
+      'this video is no longer',
+      'has been removed',
+      'has been deleted',
+      'video has been removed',
+      'account terminated',
+    ])
+  ) {
+    return DOWNLOAD_FAILED_UNAVAILABLE;
   }
   return DOWNLOAD_FAILED_GENERAL;
 }
@@ -154,6 +163,34 @@ function hasErrorName(error: unknown, names: string[]): boolean {
     current = record.cause;
   }
   return false;
+}
+
+/**
+ * Lowercased stderr lines starting with "ERROR:" from the error and its
+ * cause chain. Empty when there are none.
+ */
+function collectYtDlpErrorLines(error: unknown): string {
+  const lines: string[] = [];
+  const pushErrorLines = (message: string) => {
+    for (const line of message.split('\n')) {
+      if (line.trimStart().startsWith('ERROR:')) {
+        lines.push(line);
+      }
+    }
+  };
+  if (typeof error === 'string') {
+    pushErrorLines(error);
+  } else {
+    let current: unknown = error;
+    const seen = new Set<unknown>();
+    while (current && typeof current === 'object' && !seen.has(current)) {
+      seen.add(current);
+      const record = current as { message?: unknown; cause?: unknown };
+      if (typeof record.message === 'string') pushErrorLines(record.message);
+      current = record.cause;
+    }
+  }
+  return lines.join('\n').toLowerCase();
 }
 
 /** Lowercased names + messages of the error and its cause chain. */

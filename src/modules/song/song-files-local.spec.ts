@@ -48,12 +48,13 @@ describe('SongFilesService local storage save', () => {
     service: SongFilesService,
     options: { writeFaststart: boolean } = { writeFaststart: true },
   ) {
-    const execPromise = jest.fn(async (args: string[]) => {
-      const outIndex = args.indexOf('-o');
-      const tempBase = args[outIndex + 1] as string;
-      fs.writeFileSync(`${tempBase}.m4a`, 'downloaded-bytes');
-    });
-    (service as any).ytDlpWrap = { execPromise };
+    const execYtDlp = jest
+      .spyOn(service as any, 'execYtDlp')
+      .mockImplementation(async (args: string[]) => {
+        const outIndex = args.indexOf('-o');
+        const tempBase = args[outIndex + 1] as string;
+        fs.writeFileSync(`${tempBase}.m4a`, 'downloaded-bytes');
+      });
     jest
       .spyOn(service as any, 'extractDurationInSeconds')
       .mockResolvedValue(120);
@@ -64,12 +65,12 @@ describe('SongFilesService local storage save', () => {
           fs.writeFileSync(output, 'faststart-bytes');
         }
       });
-    return { execPromise };
+    return { execYtDlp };
   }
 
   it('saves the finished file to ~/songs without R2 calls', async () => {
     const { service, r2Service } = createLocalService();
-    const { execPromise } = mockDownloadPipeline(service);
+    const { execYtDlp } = mockDownloadPipeline(service);
 
     const result = await service.downloadAudio('vid123');
 
@@ -78,7 +79,7 @@ describe('SongFilesService local storage save', () => {
       r2Key: 'songs/vid123.m4a',
       duration: 120,
     });
-    expect(execPromise).toHaveBeenCalledTimes(1);
+    expect(execYtDlp).toHaveBeenCalledTimes(1);
     expect(
       fs.readFileSync(path.join(home, 'songs', 'vid123.m4a'), 'utf8'),
     ).toBe('faststart-bytes');
@@ -92,11 +93,11 @@ describe('SongFilesService local storage save', () => {
 
   it('cleans up the download temp files after a local save', async () => {
     const { service } = createLocalService();
-    const { execPromise } = mockDownloadPipeline(service);
+    const { execYtDlp } = mockDownloadPipeline(service);
 
     await service.downloadAudio('vid123');
 
-    const args = execPromise.mock.calls[0][0] as string[];
+    const args = execYtDlp.mock.calls[0][0] as string[];
     const tempBase = args[args.indexOf('-o') + 1] as string;
     expect(fs.existsSync(`${tempBase}.m4a`)).toBe(false);
     expect(fs.existsSync(`${tempBase}-faststart.m4a`)).toBe(false);
@@ -104,10 +105,10 @@ describe('SongFilesService local storage save', () => {
 
   it('rejects an invalid id before downloading', async () => {
     const { service, r2Service } = createLocalService();
-    const { execPromise } = mockDownloadPipeline(service);
+    const { execYtDlp } = mockDownloadPipeline(service);
 
     await expect(service.downloadAudio('../vid123')).rejects.toThrow();
-    expect(execPromise).not.toHaveBeenCalled();
+    expect(execYtDlp).not.toHaveBeenCalled();
     expect(r2Service.uploadFileBuffer).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(home, 'songs'))).toBe(false);
   });

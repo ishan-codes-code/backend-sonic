@@ -204,8 +204,9 @@ describe('SongFilesService downloadAudio forwards the fixed args', () => {
     } as unknown as R2Service;
     const service = new SongFilesService(r2Service, configService);
 
-    const execPromise = jest.fn().mockResolvedValue(undefined);
-    (service as any).ytDlpWrap = { execPromise };
+    const execYtDlp = jest
+      .spyOn(service as any, 'execYtDlp')
+      .mockResolvedValue(undefined);
     // Output file appears after yt-dlp runs; cookies file does not exist.
     existsSyncSpy.mockImplementation((p: any) => String(p).endsWith('.m4a'));
     jest
@@ -216,8 +217,8 @@ describe('SongFilesService downloadAudio forwards the fixed args', () => {
 
     await service.downloadAudio('vid123');
 
-    expect(execPromise).toHaveBeenCalledTimes(1);
-    return execPromise.mock.calls[0][0] as string[];
+    expect(execYtDlp).toHaveBeenCalledTimes(1);
+    return execYtDlp.mock.calls[0][0] as string[];
   }
 
   it('downloadAudio on Termux: no --ffmpeg-location, no player client', async () => {
@@ -344,37 +345,108 @@ describe('SongFilesService abort and temp dirs', () => {
     }
   });
 
-  itPosix('execYtDlp aborts a running download and waits for it to stop', async () => {
+  itPosix('execYtDlp aborts the download and its child, then waits for close', async () => {
+    // Goes through the real production launcher (no launcher or
+    // child_process mocks): the fake executable starts a long-running child
+    // like yt-dlp starts FFmpeg, and both must die on abort. Fails on the
+    // old execFile-based launcher, where detached is ignored and the child
+    // survives.
     const { service } = r2ModeService();
-    const execPromise = jest.fn((args: string[], options: any) => {
-      const child = spawn('sleep', ['30'], options);
-      const pending = new Promise((resolve, reject) => {
-        child.on('close', (code: number) =>
-          code === 0 ? resolve('') : reject(new Error(`exit ${code}`)),
-        );
-      }) as any;
-      pending.ytDlpProcess = child;
-      return pending;
-    });
-    (service as any).ytDlpWrap = { execPromise };
-
-    const controller = new AbortController();
-    const pending = (service as any).execYtDlp(
-      ['dummy-arg'],
-      controller.signal,
+    const script = path.join(
+      os.tmpdir(),
+      `sonic-fake-ytdlp-${Date.now()}-${process.pid}.sh`,
     );
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const child = execPromise.mock.results[0].value.ytDlpProcess;
-    expect(isDead(child.pid)).toBe(false);
+    const pidsFile = `${script}.pids`;
+    fsExtra.writeFileSync(
+      script,
+      '#!/bin/sh\n' +
+        `echo $$ > "${pidsFile}"\n` +
+        'sleep 120 &\n' +
+        `echo $! >> "${pidsFile}"\n` +
+        'wait\n',
+    );
+    fsExtra.chmodSync(script, 0o755);
+    (service as any).ytDlpWrap = { getBinaryPath: () => script };
+    try {
+      const controller = new AbortController();
+      const pending = (service as any).execYtDlp(
+        ['dummy-arg'],
+        controller.signal,
+      );
+      await waitFor(() => {
+        try {
+          return (
+            fsExtra.readFileSync(pidsFile, 'utf8').trim().split('\n').length >=
+            2
+          );
+        } catch {
+          return false;
+        }
+      });
+      const [parentPid, childPid] = fsExtra
+        .readFileSync(pidsFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map(Number);
+      expect(isDead(parentPid)).toBe(false);
+      expect(isDead(childPid)).toBe(false);
 
-    controller.abort();
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    await waitFor(() => isDead(child.pid));
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      // The launcher resolves only after close, so the parent is already
+      // reaped; the reparented child is reaped asynchronously.
+      expect(isDead(parentPid)).toBe(true);
+      await waitFor(() => isDead(childPid));
+    } finally {
+      await fsExtra.remove(script).catch(() => {});
+      await fsExtra.remove(pidsFile).catch(() => {});
+    }
+  });
 
-    // yt-dlp starts detached (its own process group); yt-dlp-wrap's
-    // abortSignal is not used (only args + options are passed).
-    expect(execPromise.mock.calls[0][1]).toEqual({ detached: true });
-    expect(execPromise.mock.calls[0].length).toBe(2);
+  itPosix('execYtDlp reports a non-zero exit with the stderr tail', async () => {
+    const { service } = r2ModeService();
+    const script = path.join(
+      os.tmpdir(),
+      `sonic-fake-ytdlp-fail-${Date.now()}-${process.pid}.sh`,
+    );
+    fsExtra.writeFileSync(
+      script,
+      '#!/bin/sh\n' +
+        'echo "[youtube] abc: Downloading webpage" >&2\n' +
+        'echo "ERROR: [youtube] abc: Video unavailable" >&2\n' +
+        'exit 1\n',
+    );
+    fsExtra.chmodSync(script, 0o755);
+    (service as any).ytDlpWrap = { getBinaryPath: () => script };
+    try {
+      const err = await (service as any)
+        .execYtDlp(['dummy-arg'])
+        .then(
+          () => null,
+          (e: Error) => e,
+        );
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toContain('yt-dlp failed (code 1)');
+      // Full tail for the worker log: warnings plus the ERROR: line.
+      expect(err.message).toContain('[youtube] abc: Downloading webpage');
+      expect(err.message).toContain(
+        'ERROR: [youtube] abc: Video unavailable',
+      );
+    } finally {
+      await fsExtra.remove(script).catch(() => {});
+    }
+  });
+
+  it('execYtDlp rejects when the binary cannot start', async () => {
+    const { service } = r2ModeService();
+    (service as any).ytDlpWrap = {
+      getBinaryPath: () =>
+        path.join(os.tmpdir(), `sonic-no-such-binary-${Date.now()}`),
+    };
+
+    await expect((service as any).execYtDlp(['dummy-arg'])).rejects.toThrow(
+      /ENOENT/,
+    );
   });
 
   it('ffmpeg helpers reject immediately when already aborted', async () => {
@@ -431,12 +503,13 @@ describe('SongFilesService abort and temp dirs', () => {
   it('downloadAudio keeps all output in one job folder and removes it on success', async () => {
     const videoId = 'tmpclean1';
     const { service, r2Service } = r2ModeService();
-    const execPromise = jest.fn(async (args: string[]) => {
-      const tempBase = args[args.indexOf('-o') + 1] as string;
-      fsExtra.writeFileSync(`${tempBase}.m4a`, 'downloaded-bytes');
-      fsExtra.writeFileSync(`${tempBase}.m4a.part`, 'partial-bytes');
-    });
-    (service as any).ytDlpWrap = { execPromise };
+    const execYtDlp = jest
+      .spyOn(service as any, 'execYtDlp')
+      .mockImplementation(async (args: string[]) => {
+        const tempBase = args[args.indexOf('-o') + 1] as string;
+        fsExtra.writeFileSync(`${tempBase}.m4a`, 'downloaded-bytes');
+        fsExtra.writeFileSync(`${tempBase}.m4a.part`, 'partial-bytes');
+      });
     jest
       .spyOn(service as any, 'extractDurationInSeconds')
       .mockResolvedValue(120);
@@ -454,21 +527,19 @@ describe('SongFilesService abort and temp dirs', () => {
       duration: 120,
     });
     expect(r2Service.uploadFileBuffer).toHaveBeenCalledTimes(1);
-    const args = execPromise.mock.calls[0][0] as string[];
+    const args = execYtDlp.mock.calls[0][0] as string[];
     const tempBase = args[args.indexOf('-o') + 1] as string;
     expect(tempBase.startsWith(getDownloadTempParent() + path.sep)).toBe(true);
-    const pathsIndex = args.indexOf('--paths');
-    expect(pathsIndex).toBeGreaterThanOrEqual(0);
-    expect(args[pathsIndex + 1].startsWith('temp:')).toBe(true);
+    expect(args).not.toContain('--paths');
     expect(jobEntriesFor(videoId)).toEqual([]);
   });
 
   it('downloadAudio removes the job folder on failure', async () => {
     const videoId = 'tmpclean2';
     const { service } = r2ModeService();
-    (service as any).ytDlpWrap = {
-      execPromise: jest.fn().mockRejectedValue(new Error('yt-dlp exploded')),
-    };
+    jest
+      .spyOn(service as any, 'execYtDlp')
+      .mockRejectedValue(new Error('yt-dlp exploded'));
 
     await expect(service.downloadAudio(videoId)).rejects.toThrow(
       /Failed to process audio/,
@@ -479,15 +550,14 @@ describe('SongFilesService abort and temp dirs', () => {
   it('an aborted download stores nothing and leaves no job folder', async () => {
     const videoId = 'tmpclean3';
     const { service, r2Service } = r2ModeService();
-    const execPromise = jest.fn();
-    (service as any).ytDlpWrap = { execPromise };
+    const execYtDlp = jest.spyOn(service as any, 'execYtDlp');
     const controller = new AbortController();
     controller.abort();
 
     await expect(
       service.downloadAudio(videoId, { signal: controller.signal }),
     ).rejects.toThrow();
-    expect(execPromise).not.toHaveBeenCalled();
+    expect(execYtDlp).not.toHaveBeenCalled();
     expect(r2Service.uploadFileBuffer).not.toHaveBeenCalled();
     expect(jobEntriesFor(videoId)).toEqual([]);
   });

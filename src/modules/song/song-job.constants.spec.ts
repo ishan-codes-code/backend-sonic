@@ -74,6 +74,7 @@ describe('classifyDownloadError', () => {
     ['storage check', new Error('Storage check failed: socket hang up')],
     ['missing after upload', new Error('Storage file missing after upload for r2Key=songs/a.m4a')],
     ['local folder', new Error('Local music folder at /x is a symlink; refusing to follow it.')],
+    ['disk full', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })],
   ])('maps %s to the storage message', (_label, error) => {
     expect(classifyDownloadError(error)).toBe(DOWNLOAD_FAILED_STORAGE);
   });
@@ -81,17 +82,45 @@ describe('classifyDownloadError', () => {
   it.each([
     ['unavailable', new Error('ERROR: [youtube] abc: Video unavailable')],
     ['private', new Error('ERROR: Private video')],
-    ['removed', new Error('This video has been removed by the uploader')],
+    ['removed', new Error('ERROR: [youtube] abc: This video has been removed by the uploader')],
   ])('maps %s to the unavailable message', (_label, error) => {
     expect(classifyDownloadError(error)).toBe(DOWNLOAD_FAILED_UNAVAILABLE);
   });
 
   it.each([
     ['429', new Error('ERROR: HTTP Error 429: Too Many Requests')],
-    ['sign-in wall', new Error('Sign in to confirm you’re not a bot')],
-    ['captcha', new Error('captcha required')],
+    ['sign-in wall', new Error('ERROR: Sign in to confirm you’re not a bot')],
+    ['captcha', new Error('ERROR: captcha required')],
   ])('maps %s to the blocked message', (_label, error) => {
     expect(classifyDownloadError(error)).toBe(DOWNLOAD_FAILED_BLOCKED);
+  });
+
+  it('ignores commands, paths, and warnings outside ERROR: lines', () => {
+    const err = new Error(
+      'yt-dlp failed (code 1):\n' +
+        '[download] /tmp/job-429/audio.m4a: 50%\n' +
+        'WARNING: retrying after 429\n' +
+        'ERROR: Something unexpected happened',
+    );
+    expect(classifyDownloadError(err)).toBe(DOWNLOAD_FAILED_GENERAL);
+  });
+
+  it.each([
+    ['503 service unavailable', 'ERROR: HTTP Error 503: Service Unavailable'],
+    ['missing format', 'ERROR: Requested format is not available'],
+    ['warnings only', '[download] 50%\nWARNING: video unavailable soon'],
+  ])('maps %s to the general message', (_label, message) => {
+    expect(classifyDownloadError(new Error(message))).toBe(
+      DOWNLOAD_FAILED_GENERAL,
+    );
+  });
+
+  it('checks bot blocks before video unavailability', () => {
+    const err = new Error(
+      'ERROR: [youtube] abc: Video unavailable\n' +
+        'ERROR: Sign in to confirm you’re not a bot',
+    );
+    expect(classifyDownloadError(err)).toBe(DOWNLOAD_FAILED_BLOCKED);
   });
 
   it('reads the cause chain and falls back to the general message', () => {

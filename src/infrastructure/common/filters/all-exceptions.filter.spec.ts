@@ -136,22 +136,44 @@ describe('AllExceptionsFilter', () => {
     expect(loggedText()).toContain('schema "public" does not exist');
   });
 
-  it('redacts connection strings and secrets from messages', () => {
+  it('replaces a database connection string with [redacted-url]', () => {
     const filter = new AllExceptionsFilter();
     const { host } = mockHost('/setup/config', '/setup/config', 'POST');
 
     filter.catch(
       new Error(
-        'connect postgresql://user:s3cret@host:5432/db failed, password=hunter2',
+        'connect postgresql://user:s3cret@db.example.com:5432/sonic?sslmode=require failed, password=hunter2',
       ),
       host,
     );
 
     const text = loggedText();
+    expect(text).toContain('[redacted-url]');
     expect(text).not.toContain('s3cret');
+    expect(text).not.toContain('db.example.com');
+    expect(text).not.toContain('sslmode=require');
+    expect(text).not.toContain('postgresql://');
     expect(text).not.toContain('hunter2');
-    expect(text).toContain('postgresql://***@host:5432/db');
     expect(text).toContain('password=[redacted]');
+  });
+
+  it('replaces a signed URL with [redacted-url]', () => {
+    const filter = new AllExceptionsFilter();
+    const { host } = mockHost('/stream/abc', '/stream/abc');
+
+    filter.catch(
+      new Error(
+        'fetch failed for https://bucket.r2.cloudflarestorage.com/songs/a.m4a?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef',
+      ),
+      host,
+    );
+
+    const text = loggedText();
+    expect(text).toContain('fetch failed for [redacted-url]');
+    expect(text).not.toContain('cloudflarestorage');
+    expect(text).not.toContain('a.m4a');
+    expect(text).not.toContain('Signature');
+    expect(text).not.toContain('https://');
   });
 
   it('logs the cause chain and only stack frame lines', () => {
@@ -210,8 +232,10 @@ describe('filter helpers', () => {
     expect(text).toContain('safe sqlstate message');
   });
 
-  it('redactSecrets redacts userinfo and key=value secrets', () => {
-    expect(redactSecrets('https://u:p@host/path')).toBe('https://***@host/path');
+  it('redactSecrets replaces urls and key=value secrets', () => {
+    expect(redactSecrets('get https://u:p@host/path?q=1 done')).toBe(
+      'get [redacted-url] done',
+    );
     expect(redactSecrets('api_key=abc123 ok')).toBe('api_key=[redacted] ok');
     expect(redactSecrets('plain message')).toBe('plain message');
   });

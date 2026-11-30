@@ -30,6 +30,9 @@ const ffmpegStatic = require('ffmpeg-static');
 const MAX_SONG_DURATION_SECONDS = 600;
 const MIN_SONG_DURATION_SECONDS = 30;
 
+/** Only a tail of yt-dlp stderr is kept, for the worker log and failures. */
+const MAX_YTDLP_STDERR_TAIL = 8192;
+
 /**
  * App-specific parent for per-download temp folders: `<os.tmpdir()>/sonic-downloads/`.
  * Every download gets its own folder inside it; stale folders from crashed
@@ -150,11 +153,7 @@ export class SongFilesService implements OnModuleInit {
     return !!this.configService.get<string>('TERMUX_PREFIX');
   }
 
-  private buildYtDlpArgs(
-    url: string,
-    tempFilePath: string,
-    jobDir?: string,
-  ): string[] {
+  private buildYtDlpArgs(url: string, tempFilePath: string): string[] {
     const ytDlpCookiesPath =
       this.configService.get<string>('YTDLP_COOKIES_PATH') ??
       path.join(process.cwd(), 'cookies.txt');
@@ -179,9 +178,6 @@ export class SongFilesService implements OnModuleInit {
       'node',
       '--remote-components',
       'ejs:github',
-      // Keep every yt-dlp intermediate (partials, pre-conversion originals)
-      // inside the per-download folder.
-      ...(jobDir ? ['--paths', `temp:${jobDir}`] : []),
       ...(fs.existsSync(ytDlpCookiesPath)
         ? ['--cookies', ytDlpCookiesPath]
         : []),
@@ -247,7 +243,7 @@ export class SongFilesService implements OnModuleInit {
     const tempFilePath = path.join(jobDir, 'audio');
     const finalPath = `${tempFilePath}.m4a`;
 
-    const ytDlpArgs = this.buildYtDlpArgs(url, tempFilePath, jobDir);
+    const ytDlpArgs = this.buildYtDlpArgs(url, tempFilePath);
 
 
 
@@ -343,44 +339,71 @@ export class SongFilesService implements OnModuleInit {
   }
 
   /**
-   * Run yt-dlp with our own abort handling. yt-dlp-wrap's abortSignal only
-   * sends a normal kill to direct children and does not wait for them, so it
-   * is deliberately not used: yt-dlp starts detached (its own process group
-   * on POSIX) and an abort SIGKILLs the whole group, then this still awaits
-   * the process close so the caller resumes only after everything stopped.
+   * Run yt-dlp detached (its own process group on POSIX) with our own abort
+   * handling. yt-dlp-wrap is only used to fetch the binary and resolve its
+   * path: its exec helpers are not used because execFile does not forward
+   * `detached` to spawn, and its abortSignal only kills direct children
+   * without waiting. An abort SIGKILLs the whole group (yt-dlp plus its
+   * FFmpeg children), then this still awaits the process close so the caller
+   * resumes only after everything stopped. stdout is ignored so the download
+   * can never block on a full pipe; only a tail of stderr is kept, and it is
+   * included in the failure message for the worker log.
    */
   private async execYtDlp(
     args: string[],
     signal?: AbortSignal,
   ): Promise<void> {
     signal?.throwIfAborted();
-    const pending = this.ytDlpWrap.execPromise(
-      args,
-      process.platform === 'win32' ? {} : { detached: true },
-    ) as Promise<unknown> & { ytDlpProcess?: ChildProcess };
-    const child = pending?.ytDlpProcess;
-    if (!signal || !child || typeof child.pid !== 'number') {
-      try {
-        await pending;
-      } catch (err) {
-        signal?.throwIfAborted();
-        throw err;
-      }
-      signal?.throwIfAborted();
-      return;
-    }
-    const onAbort = () => killProcessTree(child);
-    signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      await pending;
-      signal.throwIfAborted();
-    } catch (err) {
-      // An abort wins over any exit error; otherwise report the real failure.
-      signal.throwIfAborted();
-      throw err;
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
+    const child = spawn(this.ytDlpWrap.getBinaryPath(), args, {
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderrTail = '';
+    child.stderr?.on('data', (chunk) => {
+      stderrTail =
+        `${stderrTail}${chunk.toString()}`.slice(-MAX_YTDLP_STDERR_TAIL);
+    });
+    child.stderr?.on('error', () => {});
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => killProcessTree(child);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      child.on('error', (error) => {
+        settle(() =>
+          signal?.aborted ? reject(abortError(signal)) : reject(error),
+        );
+      });
+      child.on('close', (code, closeSignal) => {
+        settle(() => {
+          // An abort wins over any exit error; otherwise report the
+          // real failure.
+          if (signal?.aborted) {
+            reject(abortError(signal));
+            return;
+          }
+          if (code === 0) {
+            resolve();
+            return;
+          }
+          const outcome =
+            code === null ? `signal ${closeSignal}` : `code ${code}`;
+          const tail = stderrTail.trim();
+          reject(
+            new Error(
+              tail
+                ? `yt-dlp failed (${outcome}):\n${tail}`
+                : `yt-dlp failed (${outcome})`,
+            ),
+          );
+        });
+      });
+    });
   }
 
   /**
