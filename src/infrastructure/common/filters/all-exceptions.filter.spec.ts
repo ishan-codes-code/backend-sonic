@@ -218,6 +218,46 @@ describe('filter helpers', () => {
     expect(stackFrameLines(null)).toBeUndefined();
   });
 
+  it('stackFrameLines drops a multiline header including an "at " message line', () => {
+    const err = new Error('first line\nat fake frame\nlast line');
+    err.stack = [
+      'Error: first line',
+      'at fake frame',
+      'last line',
+      '    at real (/a.js:1:1)',
+    ].join('\n');
+    expect(stackFrameLines(err)).toBe('    at real (/a.js:1:1)');
+  });
+
+  it('stackFrameLines works when the error name changed after the stack', () => {
+    const err = new Error('boom');
+    err.stack = 'Error: boom\n    at f (/a.js:1:1)';
+    err.name = 'ChangedName';
+    expect(stackFrameLines(err)).toBe('    at f (/a.js:1:1)');
+  });
+
+  it('stackFrameLines works with a Node error code prefix', () => {
+    const err = Object.assign(new Error('boom'), { code: 'ERR_TEST' });
+    err.stack = 'Error [ERR_TEST]: boom\n    at f (/a.js:1:1)';
+    expect(stackFrameLines(err)).toBe('    at f (/a.js:1:1)');
+  });
+
+  it('stackFrameLines returns undefined when the header end is unknown', () => {
+    const err = new Error('original');
+    err.stack = 'Error: original\n    at f (/a.js:1:1)';
+    (err as any).message = 'changed afterwards';
+    expect(stackFrameLines(err)).toBeUndefined();
+  });
+
+  it('stackFrameLines returns undefined when no frames remain', () => {
+    const err = new Error('boom');
+    err.stack = 'Error: boom';
+    expect(stackFrameLines(err)).toBeUndefined();
+    const emptyMessage = new Error('');
+    emptyMessage.stack = 'Error';
+    expect(stackFrameLines(emptyMessage)).toBeUndefined();
+  });
+
   it('describeErrorChain never logs params or detail fields', () => {
     const err = Object.assign(new Error('wrapper'), {
       params: ['p@ss'],
@@ -238,5 +278,79 @@ describe('filter helpers', () => {
     );
     expect(redactSecrets('api_key=abc123 ok')).toBe('api_key=[redacted] ok');
     expect(redactSecrets('plain message')).toBe('plain message');
+  });
+
+  it('redactSecrets redacts complete quoted values with spaces', () => {
+    expect(redactSecrets('login failed password="my secret value" ok')).toBe(
+      'login failed password=[redacted] ok',
+    );
+    expect(redactSecrets("token='abc 123 xyz' done")).toBe(
+      'token=[redacted] done',
+    );
+  });
+
+  it('redactSecrets redacts quoted values with escaped quotes', () => {
+    const text = 'password="a\\"b c" ok';
+    const redacted = redactSecrets(text);
+    expect(redacted).toContain('[redacted]');
+    expect(redacted).not.toContain('a\\"b c');
+    expect(redacted).not.toContain('b c');
+    expect(redacted.endsWith(' ok')).toBe(true);
+  });
+
+  it('redactSecrets handles JSON-style quoted compound keys', () => {
+    const text =
+      '{"access_token": "abc123", "refreshToken": "xyz789", "client_secret": "s3cr3t!"}';
+    const redacted = redactSecrets(text);
+    expect(redacted).not.toContain('abc123');
+    expect(redacted).not.toContain('xyz789');
+    expect(redacted).not.toContain('s3cr3t!');
+    expect(redacted.match(/\[redacted\]/g)).toHaveLength(3);
+    // Keys stay so the shape is debuggable.
+    expect(redacted).toContain('access_token');
+    expect(redacted).toContain('refreshToken');
+    expect(redacted).toContain('client_secret');
+  });
+
+  it('redactSecrets redacts Bearer and Basic credentials', () => {
+    expect(
+      redactSecrets('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload'),
+    ).toBe('Authorization: Bearer [redacted]');
+    expect(redactSecrets('authorization: basic dXNlcjpwYXNz')).toBe(
+      'authorization: basic [redacted]',
+    );
+    expect(redactSecrets('token Bearer abc123 failed')).toBe(
+      'token Bearer [redacted] failed',
+    );
+  });
+
+  it('redactSecrets redacts an unterminated quoted secret to the end', () => {
+    expect(redactSecrets('password="abc123')).toBe('password=[redacted]');
+    expect(redactSecrets("client_secret='s3cr3t trailing")).toBe(
+      'client_secret=[redacted]',
+    );
+  });
+
+  it('redacts before truncating so split secrets never leak', () => {
+    const secret = 's3cr3t-with-spaces inside quotes';
+    const message =
+      `${'x'.repeat(1970)} password="${secret}" ${'y'.repeat(100)}`;
+    const text = describeErrorChain(new Error(message));
+    expect(text).toContain('[redacted]');
+    expect(text).not.toContain('s3cr3t-with-spaces');
+    expect(text).not.toContain(secret);
+    expect(text).toContain('(truncated)');
+  });
+
+  it('redactSecrets keeps URLs redacted and ordinary messages unchanged', () => {
+    expect(redactSecrets('fetch failed for https://host/x?a=1')).toBe(
+      'fetch failed for [redacted-url]',
+    );
+    expect(redactSecrets('Download timed out. Please try again.')).toBe(
+      'Download timed out. Please try again.',
+    );
+    expect(redactSecrets('schema "public" does not exist')).toBe(
+      'schema "public" does not exist',
+    );
   });
 });

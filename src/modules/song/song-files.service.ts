@@ -46,12 +46,76 @@ export function getDownloadTempParent(): string {
 }
 
 /**
+ * Reject an unsafe download temp parent: a symlink, a non-directory, or —
+ * where ownership is available — one owned by another user or writable by
+ * group/other. Never chmods or deletes the parent; callers decide whether
+ * to skip (cleanup) or fail (job creation).
+ */
+export function assertDownloadTempParentSafe(
+  parent: string,
+  stats: fs.Stats,
+): void {
+  if (stats.isSymbolicLink()) {
+    throw new Error(`Unsafe download temp parent (symlink): ${parent}`);
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(`Unsafe download temp parent (not a directory): ${parent}`);
+  }
+  if (typeof process.getuid === 'function') {
+    if (stats.uid !== process.getuid()) {
+      throw new Error(`Unsafe download temp parent (owner mismatch): ${parent}`);
+    }
+    if ((stats.mode & 0o022) !== 0) {
+      throw new Error(
+        `Unsafe download temp parent (group/other writable): ${parent}`,
+      );
+    }
+  }
+}
+
+/**
+ * Return the validated download temp parent, creating a missing one with
+ * mode 0o700 (and validating it too). An already-existing parent — including
+ * one created concurrently — is validated instead of failing. Throws when
+ * the parent is unsafe, without writing anything.
+ */
+export async function ensureDownloadTempParent(): Promise<string> {
+  const parent = getDownloadTempParent();
+  let stats: fs.Stats;
+  try {
+    stats = await fs.lstat(parent);
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') throw err;
+    try {
+      await fs.mkdir(parent, { mode: 0o700 });
+    } catch (mkdirErr: any) {
+      if (mkdirErr?.code !== 'EEXIST') throw mkdirErr;
+    }
+    stats = await fs.lstat(parent);
+  }
+  assertDownloadTempParentSafe(parent, stats);
+  return parent;
+}
+
+/**
  * Remove leftover per-download folders from a previous run. Only deletes
  * entries directly inside the app-specific parent. Never throws: startup and
- * jobs must not fail because of stale temp cleanup.
+ * jobs must not fail because of stale temp cleanup. An unsafe parent is
+ * warned about and skipped — never chmodded or deleted.
  */
 export async function cleanupStaleDownloadDirs(): Promise<void> {
   const parent = getDownloadTempParent();
+  try {
+    const stats = await fs.lstat(parent);
+    assertDownloadTempParentSafe(parent, stats);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return;
+    console.warn(
+      'Skipping stale download temp cleanup (unsafe parent):',
+      err?.message ?? err,
+    );
+    return;
+  }
   let entries: string[];
   try {
     entries = await fs.readdir(parent);
@@ -332,8 +396,7 @@ export class SongFilesService implements OnModuleInit {
   }
 
   private async createJobDir(videoId: string): Promise<string> {
-    const parent = getDownloadTempParent();
-    await fs.ensureDir(parent);
+    const parent = await ensureDownloadTempParent();
     const safeId =
       videoId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'job';
     return fs.mkdtemp(path.join(parent, `job-${safeId}-`));

@@ -7,6 +7,7 @@ import { R2Service } from '../../infrastructure/r2/r2.service';
 import {
   SongFilesService,
   cleanupStaleDownloadDirs,
+  ensureDownloadTempParent,
   getDownloadTempParent,
   killProcessTree,
 } from './song-files.service';
@@ -572,6 +573,9 @@ describe('SongFilesService abort and temp dirs', () => {
       const parent = getDownloadTempParent();
       const staleDir = path.join(parent, `job-stale-${Date.now()}-x`);
       await fsExtra.ensureDir(staleDir);
+      if (process.platform !== 'win32') {
+        await fsExtra.chmod(parent, 0o700);
+      }
       await fsExtra.writeFile(path.join(staleDir, 'audio.m4a.part'), 'x');
       const outside = path.join(fakeTmp, 'outside-keep');
       await fsExtra.ensureDir(outside);
@@ -583,6 +587,175 @@ describe('SongFilesService abort and temp dirs', () => {
       expect(
         fsExtra.readFileSync(path.join(outside, 'keep.txt'), 'utf8'),
       ).toBe('keep');
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
+  });
+});
+
+describe('download temp parent validation', () => {
+  const fsExtra = jest.requireActual('fs-extra') as typeof fs;
+  const osActual = jest.requireActual('os') as typeof os;
+  const itPosix = process.platform === 'win32' ? it.skip : it;
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function useFakeTmp(): string {
+    const fakeTmp = fsExtra.mkdtempSync(
+      path.join(osActual.tmpdir(), 'sonic-parent-tmp-'),
+    );
+    jest.spyOn(osActual, 'tmpdir').mockReturnValue(fakeTmp);
+    return fakeTmp;
+  }
+
+  function validationService(): SongFilesService {
+    const configService = { get: () => undefined } as unknown as ConfigService;
+    return new SongFilesService({} as R2Service, configService);
+  }
+
+  itPosix('a symlinked parent is skipped by cleanup and fails job dirs', async () => {
+    const fakeTmp = useFakeTmp();
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      const parent = getDownloadTempParent();
+      const target = path.join(fakeTmp, 'link-target');
+      await fsExtra.ensureDir(target);
+      await fsExtra.writeFile(path.join(target, 'keep.txt'), 'keep');
+      await fsExtra.symlink(target, parent);
+
+      await cleanupStaleDownloadDirs();
+
+      expect(warn).toHaveBeenCalled();
+      expect(fsExtra.readFileSync(path.join(target, 'keep.txt'), 'utf8')).toBe(
+        'keep',
+      );
+
+      const service = validationService();
+      await expect((service as any).createJobDir('vid1')).rejects.toThrow(
+        /unsafe/i,
+      );
+      // Nothing written through the link: target contents untouched.
+      expect(fsExtra.readdirSync(target)).toEqual(['keep.txt']);
+      // The unsafe parent itself is left alone.
+      expect((await fsExtra.lstat(parent)).isSymbolicLink()).toBe(true);
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
+  });
+
+  it('a non-directory parent is skipped by cleanup and fails job dirs', async () => {
+    const fakeTmp = useFakeTmp();
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      const parent = getDownloadTempParent();
+      await fsExtra.writeFile(parent, 'not-a-dir');
+
+      await cleanupStaleDownloadDirs();
+
+      expect(warn).toHaveBeenCalled();
+      expect(fsExtra.readFileSync(parent, 'utf8')).toBe('not-a-dir');
+
+      const service = validationService();
+      await expect((service as any).createJobDir('vid2')).rejects.toThrow(
+        /unsafe|not a directory/i,
+      );
+      expect(fsExtra.readFileSync(parent, 'utf8')).toBe('not-a-dir');
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
+  });
+
+  itPosix('a group/other-writable parent is skipped and never chmodded', async () => {
+    if (typeof process.getuid !== 'function') return;
+    const fakeTmp = useFakeTmp();
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    try {
+      const parent = getDownloadTempParent();
+      await fsExtra.ensureDir(parent);
+      const staleDir = path.join(parent, 'job-stale-keep');
+      await fsExtra.ensureDir(staleDir);
+      await fsExtra.writeFile(path.join(staleDir, 'part'), 'x');
+      await fsExtra.chmod(parent, 0o777);
+
+      await cleanupStaleDownloadDirs();
+
+      expect(warn).toHaveBeenCalled();
+      // Skipped: the stale entry is still there, the mode untouched.
+      expect(fsExtra.existsSync(path.join(staleDir, 'part'))).toBe(true);
+      expect((await fsExtra.stat(parent)).mode & 0o777).toBe(0o777);
+
+      const service = validationService();
+      await expect((service as any).createJobDir('vid3')).rejects.toThrow(
+        /unsafe/i,
+      );
+      expect((await fsExtra.stat(parent)).mode & 0o777).toBe(0o777);
+      expect(fsExtra.readdirSync(parent)).toEqual(['job-stale-keep']);
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
+  });
+
+  itPosix('a parent owned by another user is rejected', async () => {
+    if (typeof process.getuid !== 'function') return;
+    const fakeTmp = useFakeTmp();
+    const warn = jest.spyOn(console, 'warn').mockImplementation();
+    // Pretend to be someone else: the parent (owned by the real user) now
+    // looks foreign without needing root to chown it.
+    jest.spyOn(process, 'getuid').mockReturnValue(42424242);
+    try {
+      const parent = getDownloadTempParent();
+      await fsExtra.ensureDir(parent);
+
+      await cleanupStaleDownloadDirs();
+      expect(warn).toHaveBeenCalled();
+
+      const service = validationService();
+      await expect((service as any).createJobDir('vid4')).rejects.toThrow(
+        /unsafe/i,
+      );
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
+  });
+
+  it('creates a missing parent with mode 0o700', async () => {
+    const fakeTmp = useFakeTmp();
+    try {
+      const parent = getDownloadTempParent();
+      expect(fsExtra.existsSync(parent)).toBe(false);
+
+      const created = await ensureDownloadTempParent();
+
+      expect(created).toBe(parent);
+      const stats = await fsExtra.stat(parent);
+      expect(stats.isDirectory()).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(stats.mode & 0o777).toBe(0o700);
+      }
+    } finally {
+      await fsExtra.remove(fakeTmp).catch(() => {});
+    }
+  });
+
+  it('an already-existing parent is validated instead of failing', async () => {
+    const fakeTmp = useFakeTmp();
+    try {
+      const parent = getDownloadTempParent();
+      await fsExtra.ensureDir(parent);
+      if (process.platform !== 'win32') {
+        await fsExtra.chmod(parent, 0o700);
+      }
+
+      // First lstat claims ENOENT (concurrent-create race): mkdir then hits
+      // EEXIST, which is handled by validating the existing parent.
+      const lstatSpy = jest.spyOn(fsExtra, 'lstat');
+      lstatSpy.mockRejectedValueOnce(
+        Object.assign(new Error('missing'), { code: 'ENOENT' }),
+      );
+
+      await expect(ensureDownloadTempParent()).resolves.toBe(parent);
     } finally {
       await fsExtra.remove(fakeTmp).catch(() => {});
     }

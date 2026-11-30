@@ -82,7 +82,7 @@ export function describeErrorChain(exception: unknown): string {
     depth += 1;
   }
   if (typeof exception === 'string' && exception.length > 0) {
-    parts.push(`Error: ${redactSecrets(truncate(exception))}`);
+    parts.push(`Error: ${truncate(redactSecrets(exception))}`);
   }
   return parts.length > 0 ? parts.join(' <- caused by: ') : 'Unknown error';
 }
@@ -94,7 +94,7 @@ function describeOneError(error: object): string {
   if (shouldOmitMessage(error, code)) return head;
   const message = (error as { message?: unknown }).message;
   if (typeof message !== 'string' || message.length === 0) return head;
-  return `${head}: ${redactSecrets(truncate(message))}`;
+  return `${head}: ${truncate(redactSecrets(message))}`;
 }
 
 function errorName(error: object): string {
@@ -150,26 +150,56 @@ function isDrizzleQueryError(error: object): boolean {
 
 /**
  * Only stack frame lines (`at ...`), never the stack's message header (which
- * can repeat DB values or secrets). Returns undefined when there are none.
+ * can repeat DB values or secrets). The whole header is removed first,
+ * including multiline messages, so a message line starting with "at " is
+ * never mistaken for a frame. The header end is located via the message
+ * text itself — never the current error name, which can change after the
+ * stack is created, and regardless of any Node error code prefix. Returns
+ * undefined when the header end cannot be located reliably or when no
+ * frames remain.
  */
 export function stackFrameLines(exception: unknown): string | undefined {
   if (!exception || typeof exception !== 'object') return undefined;
   const stack = (exception as { stack?: unknown }).stack;
   if (typeof stack !== 'string') return undefined;
-  const frames = stack.split('\n').filter((line) => /^\s*at\s/.test(line));
+  const message = (exception as { message?: unknown }).message;
+
+  let rest: string;
+  if (typeof message === 'string' && message.length > 0) {
+    const index = stack.indexOf(message);
+    if (index === -1) return undefined;
+    rest = stack.slice(index + message.length);
+  } else {
+    // Empty message: the header is the first line (whatever the name or
+    // code prefix is). A frame-only stack has no header to remove.
+    const firstLine = stack.split('\n', 1)[0] ?? '';
+    if (/^\s*at\s/.test(firstLine)) {
+      rest = stack;
+    } else {
+      const newline = stack.indexOf('\n');
+      if (newline === -1) return undefined;
+      rest = stack.slice(newline + 1);
+    }
+  }
+  const frames = rest.split('\n').filter((line) => /^\s*at\s/.test(line));
   return frames.length > 0 ? frames.join('\n') : undefined;
 }
 
 /**
  * Replace every URL or connection string with [redacted-url] — host, path,
- * and query included — and redact key=value secrets (passwords, tokens) that
- * appear outside URLs.
+ * and query included — and redact secrets that appear outside URLs:
+ * key=value pairs (passwords, tokens, compound names such as access_token,
+ * refreshToken and client_secret, including JSON-style quoted keys), Bearer
+ * and Basic credentials, and complete quoted values (including values with
+ * spaces or escaped quotes). A quoted secret without a closing quote is
+ * redacted to the end of the text.
  */
 export function redactSecrets(text: string): string {
   return text
     .replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"`]+/g, '[redacted-url]')
+    .replace(/\b(Bearer|Basic)\s+[^\s;,}\]"']+/gi, '$1 [redacted]')
     .replace(
-      /((?:password|passwd|pwd|token|secret|api[_-]?key)\s*[:=]\s*)([^\s;,}\]]+)/gi,
+      /(["']?[A-Za-z0-9_.-]*?(?:password|passwd|pwd|token|secret|api[_-]?key)[A-Za-z0-9_.-]*?["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*$|'(?:[^'\\]|\\.)*$|[^\s;,}\]"']+)/gi,
       '$1[redacted]',
     );
 }
