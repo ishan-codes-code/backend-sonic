@@ -28,56 +28,59 @@ export class ProgressSyncAuthGuard implements CanActivate {
       throw new UnauthorizedException('Authentication invalid');
     }
 
-    // Normal access tokens keep working.
+    // Normal access tokens keep working. Only a verification failure falls
+    // through to history-token verification; lookup errors propagate.
+    let accessPayload: any;
     try {
-      const payload: any = await this.jwtService.verifyAsync(token, {
+      accessPayload = await this.jwtService.verifyAsync(token, {
         secret: this.configService.get<string>('jwt.accessSecret'),
       });
-      if (payload?.purpose !== 'progress-sync' && payload?.sub) {
-        const user = await this.authUsersService.findById(payload.sub);
-        if (user) {
-          request.user = { ...user, sessionId: payload.sessionId };
-          return true;
-        }
-      }
     } catch {
-      // Fall through to history-token verification.
+      accessPayload = undefined;
     }
-
-    // History-only tokens: signature, expiry, purpose plus live session.
-    try {
-      const historySecret = this.configService.get<string>('jwt.historySecret');
-      if (!historySecret) {
-        throw new UnauthorizedException('Authentication invalid');
-      }
-      const payload: any = await this.jwtService.verifyAsync(token, {
-        secret: historySecret,
-      });
-      if (payload?.purpose !== 'progress-sync') {
-        throw new UnauthorizedException('Authentication invalid');
-      }
-      if (!payload?.sub || !payload?.sessionId) {
-        throw new UnauthorizedException('Authentication invalid');
-      }
-      const session = await this.authSessionsService.findById(
-        payload.sessionId,
-      );
-      if (
-        !session ||
-        session.userId !== payload.sub ||
-        session.expiresAt < new Date()
-      ) {
-        throw new UnauthorizedException('Authentication invalid');
-      }
-      const user = await this.authUsersService.findById(payload.sub);
+    if (accessPayload?.purpose !== 'progress-sync' && accessPayload?.sub) {
+      const user = await this.authUsersService.findById(accessPayload.sub);
       if (!user) {
         throw new UnauthorizedException('Authentication invalid');
       }
-      request.user = { ...user, sessionId: payload.sessionId };
+      request.user = { ...user, sessionId: accessPayload.sessionId };
       return true;
-    } catch (error) {
-      if (error instanceof UnauthorizedException) throw error;
+    }
+
+    // History-only tokens: signature, expiry, purpose plus live session.
+    const historySecret = this.configService.get<string>('jwt.historySecret');
+    if (!historySecret) {
       throw new UnauthorizedException('Authentication invalid');
     }
+    let historyPayload: any;
+    try {
+      historyPayload = await this.jwtService.verifyAsync(token, {
+        secret: historySecret,
+      });
+    } catch {
+      throw new UnauthorizedException('Authentication invalid');
+    }
+    if (historyPayload?.purpose !== 'progress-sync') {
+      throw new UnauthorizedException('Authentication invalid');
+    }
+    if (!historyPayload?.sub || !historyPayload?.sessionId) {
+      throw new UnauthorizedException('Authentication invalid');
+    }
+    const session = await this.authSessionsService.findById(
+      historyPayload.sessionId,
+    );
+    if (
+      !session ||
+      session.userId !== historyPayload.sub ||
+      session.expiresAt < new Date()
+    ) {
+      throw new UnauthorizedException('Authentication invalid');
+    }
+    const user = await this.authUsersService.findById(historyPayload.sub);
+    if (!user) {
+      throw new UnauthorizedException('Authentication invalid');
+    }
+    request.user = { ...user, sessionId: historyPayload.sessionId };
+    return true;
   }
 }

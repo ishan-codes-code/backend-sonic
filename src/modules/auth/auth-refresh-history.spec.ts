@@ -524,3 +524,115 @@ describe('history tokens', () => {
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });
+
+describe('progress-sync guard lookup errors', () => {
+  function createGuard(h: ReturnType<typeof createHarness>) {
+    return new ProgressSyncAuthGuard(
+      h.jwtService,
+      h.configService,
+      h.users.service,
+      h.sessions.service,
+    );
+  }
+
+  it('propagates user lookup errors for access tokens without trying history', async () => {
+    const h = createHarness();
+    const { user, password } = await createVerifiedUser(h);
+    const login = await h.authService.login({
+      email: user.email,
+      password,
+    } as any);
+
+    const dbError = new Error('user lookup failed');
+    h.users.service.findById = jest.fn().mockRejectedValue(dbError);
+    const verifySpy = jest.spyOn(h.jwtService, 'verifyAsync');
+
+    const guard = createGuard(h);
+    const { context } = guardContext(login.accessToken);
+    await expect(guard.canActivate(context)).rejects.toBe(dbError);
+    // Only a verification failure tries the other token type.
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates session lookup errors for history tokens', async () => {
+    const h = createHarness();
+    const { user, password } = await createVerifiedUser(h);
+    const login = await h.authService.login({
+      email: user.email,
+      password,
+    } as any);
+    const sessionId = (h.jwtService.decode(login.refreshToken) as any)
+      .sessionId;
+    const { historyToken } = await h.authService.createHistoryToken(
+      user.id,
+      sessionId,
+    );
+
+    const dbError = new Error('session lookup failed');
+    h.sessions.service.findById = jest.fn().mockRejectedValue(dbError);
+
+    const guard = createGuard(h);
+    const { context } = guardContext(historyToken);
+    await expect(guard.canActivate(context)).rejects.toBe(dbError);
+  });
+
+  it('propagates user lookup errors for history tokens', async () => {
+    const h = createHarness();
+    const { user, password } = await createVerifiedUser(h);
+    const login = await h.authService.login({
+      email: user.email,
+      password,
+    } as any);
+    const sessionId = (h.jwtService.decode(login.refreshToken) as any)
+      .sessionId;
+    const { historyToken } = await h.authService.createHistoryToken(
+      user.id,
+      sessionId,
+    );
+
+    const dbError = new Error('user lookup failed');
+    h.users.service.findById = jest.fn().mockRejectedValue(dbError);
+
+    const guard = createGuard(h);
+    const { context } = guardContext(historyToken);
+    await expect(guard.canActivate(context)).rejects.toBe(dbError);
+  });
+
+  it('returns 401 when a verified access token has no user', async () => {
+    const h = createHarness();
+    const token = await h.jwtService.signAsync(
+      { sub: randomUUID(), email: 'gone@example.com', sessionId: randomUUID() },
+      { secret: ACCESS_SECRET, expiresIn: '15m' as any },
+    );
+    const verifySpy = jest.spyOn(h.jwtService, 'verifyAsync');
+
+    const guard = createGuard(h);
+    const { context } = guardContext(token);
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 401 when a history token session has no user', async () => {
+    const h = createHarness();
+    const { user, password } = await createVerifiedUser(h);
+    const login = await h.authService.login({
+      email: user.email,
+      password,
+    } as any);
+    const sessionId = (h.jwtService.decode(login.refreshToken) as any)
+      .sessionId;
+    const { historyToken } = await h.authService.createHistoryToken(
+      user.id,
+      sessionId,
+    );
+    h.users.byId.delete(user.id);
+
+    const guard = createGuard(h);
+    const { context } = guardContext(historyToken);
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+});
