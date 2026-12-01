@@ -20,6 +20,7 @@ export default () => {
     jwt: {
       accessSecret: runtime.JWT_ACCESS_SECRET,
       refreshSecret: runtime.JWT_REFRESH_SECRET,
+      historySecret: runtime.JWT_HISTORY_SECRET,
       accessExpiresIn: runtime.JWT_ACCESS_EXPIRES_IN || '15m',
       refreshExpiresIn: runtime.JWT_REFRESH_EXPIRES_IN || '30d',
     },
