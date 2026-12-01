@@ -24,6 +24,22 @@ import {
   SETUP_CONFIG_KEYS,
   verifySetupToken,
 } from '../../infrastructure/config/runtime-config';
+import {
+  getStorageMode,
+  isKeyConfigured,
+  isSetupRequired,
+  STORAGE_MODES,
+} from '../../infrastructure/config/setup-requirements';
+import {
+  assertConfigPatchObject,
+  assertNoUnknownKeys,
+  assertValidStorageModeValue,
+  findEnvLockedKey,
+  prepareLocalStoragePatch,
+  resolveEffectiveStorageMode,
+  scheduleRestartOnFinish,
+  toStringPatch,
+} from '../../infrastructure/config/config-save';
 
 const execFileAsync = promisify(execFile);
 const DATABASE_TIMEOUT_MS = 5000;
@@ -37,13 +53,16 @@ export class SetupController {
     const configured: Record<string, boolean> = {};
 
     for (const key of RUNTIME_CONFIG_KEYS) {
-      configured[key] = Boolean(config[key]);
+      configured[key] = isKeyConfigured(config, key);
     }
 
     return {
-      setupRequired: !config.DATABASE_URL,
+      setupRequired: isSetupRequired(config),
       configured,
       envLocked: getEnvLockedKeys(),
+      // Storage modes this backend supports. Older backends omit this field,
+      // so the app must treat a missing field as "r2 only".
+      storageModes: [...STORAGE_MODES],
     };
   }
 
@@ -55,12 +74,7 @@ export class SetupController {
   ) {
     this.authorize(token);
 
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new BadRequestException('Configuration body must be an object.');
-    }
-
-    const patch = body as Record<string, unknown>;
-    const allowedKeys = new Set(SETUP_CONFIG_KEYS);
+    const patch = assertConfigPatchObject(body);
     const keys = Object.keys(patch);
     if (keys.length === 0) {
       throw new BadRequestException(
@@ -68,33 +82,33 @@ export class SetupController {
       );
     }
 
-    const unknownKey = keys.find((key) => !allowedKeys.has(key));
-    if (unknownKey) {
-      throw new BadRequestException(
-        `Configuration key is not allowed: ${unknownKey}`,
-      );
-    }
+    assertNoUnknownKeys(patch, SETUP_CONFIG_KEYS);
 
     const envLocked = new Set(getEnvLockedKeys());
-    const lockedKey = keys.find((key) => envLocked.has(key));
+    const lockedKey = findEnvLockedKey(keys, envLocked);
     if (lockedKey) {
       throw new BadRequestException(
         `${lockedKey} is environment-locked and cannot be changed through setup.`,
       );
     }
 
-    const stringPatch: Record<string, string> = {};
-    for (const [key, value] of Object.entries(patch)) {
-      if (
-        typeof value !== 'string' ||
-        value.length > 16_384 ||
-        value.includes('\0')
-      ) {
-        throw new BadRequestException(
-          `${key} must be a string of at most 16384 characters.`,
-        );
-      }
-      stringPatch[key] = value;
+    const stringPatch = toStringPatch(patch);
+
+    if (stringPatch.STORAGE_MODE !== undefined) {
+      assertValidStorageModeValue(stringPatch.STORAGE_MODE);
+    }
+
+    const currentConfig = reloadRuntimeConfig();
+    const effectiveMode = resolveEffectiveStorageMode(
+      stringPatch.STORAGE_MODE,
+      currentConfig,
+    );
+
+    const generatedKeys: string[] = [];
+    if (effectiveMode === 'local') {
+      generatedKeys.push(
+        ...prepareLocalStoragePatch(stringPatch, currentConfig),
+      );
     }
 
     let migration: { status: string; steps: string[] } = {
@@ -163,16 +177,17 @@ export class SetupController {
     saveRuntimeConfig(stringPatch);
     const updatedConfig = reloadRuntimeConfig();
 
-    response.once('finish', () => {
-      const restart = setTimeout(() => process.exit(0), 250);
-      restart.unref();
-    });
+    scheduleRestartOnFinish(response);
 
     return {
       saved: true,
-      setupRequired: !updatedConfig.DATABASE_URL,
+      setupRequired: isSetupRequired(updatedConfig),
       migration,
       restartRequired: true,
+      // Effective storage mode after this save. Names only: generated secret
+      // values are never returned.
+      storageMode: getStorageMode(updatedConfig) ?? 'r2',
+      generatedKeys,
     };
   }
 

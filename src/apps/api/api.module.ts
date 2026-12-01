@@ -7,6 +7,7 @@ import { DatabaseModule } from '../../infrastructure/database/database.module';
 import { R2Module } from '../../infrastructure/r2/r2.module';
 import { AuthModule } from '../../modules/auth/auth.module';
 import { SongsApiModule } from '../../modules/song/songs-api.module';
+import { SongsModule } from '../../modules/song/songs.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PlaylistModule } from '../../modules/playlist/playlist.module';
@@ -16,6 +17,11 @@ import { DiscoveryModule } from '../../modules/discovery/discovery.module';
 import { ListeningModule } from '../../modules/listening/listening.module';
 import { HealthController } from './health.controller';
 import { SetupController } from './setup.controller';
+import { AdminStorageController } from './admin-storage.controller';
+import { AdminSongsController } from './admin-songs.controller';
+import { AdminSongsService } from './admin-songs.service';
+import { AdminUsersController } from './admin-users.controller';
+import { AdminUsersService } from './admin-users.service';
 
 @Module({
   imports: [
@@ -33,15 +39,25 @@ import { SetupController } from './setup.controller';
     R2Module,
     AuthModule,
     SongsApiModule,
+    SongsModule,
     PlaylistModule,
     SearchModule,
     RecommendationModule,
     DiscoveryModule,
     ListeningModule,
   ],
-  controllers: [AppController, HealthController, SetupController],
+  controllers: [
+    AppController,
+    HealthController,
+    SetupController,
+    AdminStorageController,
+    AdminSongsController,
+    AdminUsersController,
+  ],
   providers: [
     AppService,
+    AdminSongsService,
+    AdminUsersService,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,

@@ -85,6 +85,38 @@ The `/songs/play` flow is the core of the app:
 3. Uploads to Cloudflare R2 and persists the song entry to the database.
 4. Returns worker job status and final `streamUrl` and `song` metadata through the existing HTTP endpoints.
 
+Download reliability notes:
+
+- Each job has a 180 s hard limit driven by one `AbortController` passed
+  through the whole download. On abort, yt-dlp (detached, own process group)
+  is group-SIGKILLed including its FFmpeg children, the duration/faststart
+  FFmpeg processes are killed, and an in-flight R2 upload is aborted. The
+  queue slot is freed only after the job actually stopped, and a timeout
+  always ends as `failed`, never `completed`. Wait estimates stay on 60 s for
+  the active job plus 45 s per waiting job.
+- Each download runs in its own folder under `<os.tmpdir()>/sonic-downloads`
+  (yt-dlp output, partials, originals, FFmpeg output). The folder is removed
+  after success, failure, or abort, once its processes stopped; leftovers are
+  removed on worker startup before jobs are accepted.
+- Failures carry one fixed safe message (timed out, video unavailable,
+  YouTube blocked, too long, too short, storage failed, general failure). The
+  worker classifies every error into this list, sends it in the failure
+  callback and worker `GET /status`, and keeps the full error in its own log.
+  The API accepts only list members, stores the message with the failed job,
+  and `GET /song/job/:id` returns `{ status: 'failed', song: null, message }`.
+  Clearing a failure for retry clears the message.
+- API pending jobs expire 30 s after the job limit (checked lazily on status
+  polls and new requests, no timer). An expired job — or a busy job the worker
+  reports as `not_found` — is resolved from the database and storage: file
+  present returns `completed`, confirmed missing marks `failed` (no new
+  download from that poll), and a storage-check failure stays `503` without
+  marking failed. New play requests retry expired jobs.
+- `AllExceptionsFilter` (shared by API, worker, and setup mode) logs every
+  500+ response with method, queryless path, status, error name/code/cause,
+  and stack frame lines only. Bodies, headers, queries, tokens, SQL, params,
+  detail fields, and class 22/23 DB messages are never logged; connection
+  strings are redacted. Response bodies and statuses are unchanged.
+
 ### Playlist & Library Management
 
 - **Automated Favorites**: New users receive a "Favorites" system playlist on signup. The app protects this playlist from deletion and renames.
@@ -118,6 +150,18 @@ The `/songs/play` flow is the core of the app:
 - `GET /search?q=...`: Search Last.fm for track metadata.
 - `GET /discovery/genre?genre=...`: Get top tracks for a specific genre.
 - `GET /recommendations?title=...&artist=...`: Get similar tracks (cached for 15 mins).
+
+### Admin storage (login + admin role; full API only, not SetupModule or worker)
+- `GET /admin/storage`: Current storage mode and R2 settings state (booleans only, never secrets).
+- `POST /admin/storage`: Switch `STORAGE_MODE` between `local` and `r2` with settings; restarts the API.
+- `GET /admin/songs`: Storage inventory for the current mode only.
+  - `200: { mode: 'local'|'r2', totalCount, totalBytes, songs: [{ youtubeId, songId: string|null, title: string|null, artists: string[], image: string|null, sizeBytes, lastPlayedAt: string|null }] }`
+  - Only `songs/<id>.m4a` keys count in both modes; everything else is ignored. Files without a song row return nulls with `artists: []`; rows without a file are omitted. Sorted by `sizeBytes` descending, then `youtubeId`. `lastPlayedAt` is an ISO 8601 UTC string or null.
+  - `401` without login, `403` for non-admin, `503` on any storage or DB failure (never partial, safe message only).
+- `DELETE /admin/songs/:youtubeId`: Delete one file from the current storage only.
+  - `200: { deleted: true, youtubeId }`. The key is built server-side from the id; `400` when invalid.
+  - `409 "This song is downloading. Try again shortly."` while the id is pending or busy. A missing file is success. `503` on storage failure.
+  - Never touches database rows (no cascade to playlists, history, taste signals, or artist links). The next play re-downloads through the existing flow.
 
 ## Design Decisions
 

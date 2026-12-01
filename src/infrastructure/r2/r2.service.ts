@@ -1,5 +1,8 @@
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -27,7 +30,11 @@ export class R2Service {
     });
   }
 
-  async uploadFileBuffer(buffer: Buffer, filename: string) {
+  async uploadFileBuffer(
+    buffer: Buffer,
+    filename: string,
+    options?: { abortSignal?: AbortSignal },
+  ) {
     const key = `songs/${filename}`;
 
     try {
@@ -38,7 +45,13 @@ export class R2Service {
         ContentType: 'audio/mp4',
       });
 
-      await this.s3.send(command);
+      // A single PUT is atomic: aborting cancels the request and leaves no
+      // partial object behind.
+      if (options?.abortSignal) {
+        await this.s3.send(command, { abortSignal: options.abortSignal });
+      } else {
+        await this.s3.send(command);
+      }
       return key;
     } catch (err) {
       console.error('R2 upload failed:', err);
@@ -59,4 +72,119 @@ export class R2Service {
       throw new Error('Failed to generate signed URL');
     }
   }
+
+  /**
+   * Single shared storage-existence check. Takes an r2Key, contacts R2 with
+   * HeadObject (no caching, no signing). Returns true when the object exists,
+   * false only on confirmed not-found (404/NotFound). Any other error (auth,
+   * network, timeout, 5xx) is rethrown and must never become false.
+   */
+  async fileExists(key: string): Promise<boolean> {
+    try {
+      await this.s3.send(
+        new HeadObjectCommand({ Bucket: this.bucketName, Key: key }),
+      );
+      return true;
+    } catch (err: any) {
+      if (isR2NotFound(err)) return false;
+      throw err;
+    }
+  }
+
+  /**
+   * Lists every key under `prefix`, following all ListObjectsV2 continuation
+   * tokens. Returns the complete set or throws; a partial list is never
+   * returned as complete.
+   */
+  async listAllKeys(prefix: string): Promise<Set<string>> {
+    const keys = new Set<string>();
+    let continuationToken: string | undefined;
+
+    do {
+      const response = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      for (const obj of response.Contents ?? []) {
+        if (obj.Key) keys.add(obj.Key);
+      }
+
+      if (response.IsTruncated) {
+        if (!response.NextContinuationToken) {
+          throw new Error('R2 listing truncated without continuation token');
+        }
+        continuationToken = response.NextContinuationToken;
+      } else {
+        continuationToken = undefined;
+      }
+    } while (continuationToken);
+
+    return keys;
+  }
+
+  /**
+   * Lists every key under `prefix` with its size, following all ListObjectsV2
+   * continuation tokens. Returns the complete list or throws; a partial list
+   * is never returned. Sizes come from the listing itself: no HeadObject per
+   * file. Behaviour of listAllKeys is unchanged.
+   */
+  async listKeysWithSizes(
+    prefix: string,
+  ): Promise<Array<{ key: string; size: number }>> {
+    const entries: Array<{ key: string; size: number }> = [];
+    let continuationToken: string | undefined;
+
+    do {
+      const response = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      for (const obj of response.Contents ?? []) {
+        if (obj.Key) entries.push({ key: obj.Key, size: obj.Size ?? 0 });
+      }
+
+      if (response.IsTruncated) {
+        if (!response.NextContinuationToken) {
+          throw new Error('R2 listing truncated without continuation token');
+        }
+        continuationToken = response.NextContinuationToken;
+      } else {
+        continuationToken = undefined;
+      }
+    } while (continuationToken);
+
+    return entries;
+  }
+
+  /**
+   * Deletes one object by key. A missing object is success (S3 deletes are
+   * idempotent; a confirmed 404 is also treated as success). Any other error
+   * is rethrown for the caller to map to a safe response.
+   */
+  async deleteFile(key: string): Promise<void> {
+    try {
+      await this.s3.send(
+        new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }),
+      );
+    } catch (err: any) {
+      if (isR2NotFound(err)) return;
+      throw err;
+    }
+  }
+}
+
+/** True only for confirmed R2 not-found responses (404 / NotFound). */
+function isR2NotFound(err: any): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err.$metadata?.httpStatusCode === 404) return true;
+  const code = err.Code ?? err.code ?? err.name;
+  return code === 'NotFound' || code === 'NoSuchKey' || code === 'NoSuchKeyException';
 }

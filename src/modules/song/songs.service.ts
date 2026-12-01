@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { PlaySongDto } from './dto/song.dto';
 import { PlayResponseDto, ResolvedPlayableSong, Song, toSongDto } from './dto/play-response.dto';
 import { SongCatalogService } from './song-catalog.service';
-import { SongJobsService } from './song-jobs.service';
+import { ProcessJobData, SongJobsService } from './song-jobs.service';
 import { WorkerCallbackDto } from './dto/song.dto';
 import { SongStreamService } from './song-stream.service';
 import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
@@ -28,7 +28,11 @@ export class SongsService {
     return { url: streamUrl };
   }
 
-  async play(dto: PlaySongDto): Promise<PlayResponseDto> {
+  /**
+   * Resolve a play request. `apiBaseUrl` is the per-request API base used for
+   * local-mode stream URLs; it is ignored in r2 mode.
+   */
+  async play(dto: PlaySongDto, apiBaseUrl?: string): Promise<PlayResponseDto> {
     const resolved = await this.resolvePlayableSong(dto);
 
     // ── CASE 1: Direct by songId ─────────────────────────────────────────────
@@ -37,17 +41,19 @@ export class SongsService {
       if (!song) {
         throw new HttpException('Song not found', HttpStatus.NOT_FOUND);
       }
-      return { type: 'ready', song: toSongDto(song) };
+      return this.toReadyOrReDownload(song, apiBaseUrl);
     }
 
     // ── CASE 2: Found in DB ──────────────────────────────────────────────────
     if (resolved.type === 'existing') {
       const song = resolved.song;
-      return { type: 'ready', song: toSongDto(song) };
+      return this.toReadyOrReDownload(song, apiBaseUrl);
     }
 
     // ── CASE 3: Newly resolved from YouTube ─────────────────────────────────
     if (resolved.type === 'resolved') {
+      // A new play request always retries: clear any old failure first.
+      this.songJobsService.clearFailure(resolved.data.youtubeId);
       const job = await this.songJobsService.createProcessJob(resolved.data);
       return { type: 'job', jobId: job.youtubeId };
     }
@@ -55,8 +61,8 @@ export class SongsService {
     throw new Error('Invalid play state');
   }
 
-  async getJobStatus(jobId: string) {
-    return this.songJobsService.getJobStatus(jobId);
+  async getJobStatus(jobId: string, apiBaseUrl?: string) {
+    return this.songJobsService.getJobStatus(jobId, apiBaseUrl);
   }
 
   handleWorkerCallback(dto: WorkerCallbackDto): void {
@@ -64,6 +70,61 @@ export class SongsService {
   }
 
   // ─── Private helpers ─────────────────────────────────────────────────────
+
+  /**
+   * A database row alone never means ready: the storage file must exist
+   * (~/songs file in local mode, R2 object otherwise), otherwise a new
+   * download is started and a job is returned. A storage check failure
+   * becomes a 503 and starts no download.
+   */
+  private async toReadyOrReDownload(
+    song: Song,
+    apiBaseUrl?: string,
+  ): Promise<PlayResponseDto> {
+    let exists: boolean;
+    try {
+      exists = await this.songStreamService.songFileExists(song.r2Key);
+    } catch (err) {
+      this.logger.error(
+        `Storage check failed for youtubeId=${song.youtubeId}`,
+        err instanceof Error ? err.message : err,
+      );
+      throw new HttpException(
+        'Storage is temporarily unavailable. Please try again later.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    if (exists) {
+      return { type: 'ready', song: toSongDto(song, apiBaseUrl) };
+    }
+
+    this.logger.log(
+      `Storage file missing for youtubeId=${song.youtubeId}; starting a new download.`,
+    );
+    // A new play request always retries: clear any old failure first.
+    this.songJobsService.clearFailure(song.youtubeId);
+    const job = await this.songJobsService.createProcessJob(
+      this.rebuildJobData(song),
+    );
+    return { type: 'job', jobId: job.youtubeId };
+  }
+
+  /** Rebuild worker job data from a stored song row for re-downloads. */
+  private rebuildJobData(song: Song): ProcessJobData {
+    const artistName = (song.artists ?? []).map((a) => a.name).join(', ');
+    return {
+      youtubeId: song.youtubeId,
+      trackName: song.trackName,
+      artistName,
+      normalizedTrackName: song.normalizedTrackName,
+      normalizedArtistName: normalizeString(artistName),
+      youtubeTitle: song.youtubeTitle ?? song.trackName,
+      image: song.image ?? null,
+      externalId: song.externalId ?? undefined,
+      lastfmId: song.lastfmId ?? undefined,
+    };
+  }
 
   /**
    * Synchronizes metadata (IDs, images, names, artists) for an existing song record.
@@ -164,12 +225,6 @@ export class SongsService {
       await this.syncSongMetadata(existing, dto, normalizedTrackName);
       return { type: 'existing', song: existing };
     }
-
-    // 🛡️ Shield: Check if this specific query has failed before to save YouTube Quota
-    await this.songJobsService.checkFailedJobByNames(
-      normalizedTrackName,
-      normalizedArtistName,
-    );
 
     // 🛡️ Shield: Check if we have the resolved YouTube metadata cached in a busy job (saves 100 quota units)
     const cachedBusyJob = this.songJobsService.getBusyJobByNames(

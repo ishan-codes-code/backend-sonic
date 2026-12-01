@@ -14,6 +14,7 @@ import { SignupDto } from './dto/signup.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { PlaylistService } from '../playlist/playlist.service';
+import { verifySetupToken } from '../../infrastructure/config/runtime-config';
 
 export interface JwtPayload {
   sub: string;
@@ -51,6 +52,17 @@ export class AuthService {
       throw new BadRequestException('User with this email already exists');
     }
 
+    // The server alone decides role and approval. A present setup token must
+    // be valid to create an admin; an invalid token never falls back to a
+    // normal signup.
+    let isAdmin = false;
+    if (signupDto.setupToken !== undefined) {
+      if (!verifySetupToken(signupDto.setupToken)) {
+        throw new BadRequestException('Invalid setup token.');
+      }
+      isAdmin = true;
+    }
+
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(signupDto.password, salt);
 
@@ -58,6 +70,8 @@ export class AuthService {
       name: signupDto.name,
       email: signupDto.email,
       passwordHash,
+      role: isAdmin ? 'admin' : 'user',
+      emailVerified: isAdmin,
     });
 
     // 2. Create favorites playlist
@@ -72,7 +86,9 @@ export class AuthService {
     );
 
     return {
-      message: 'Successful you can login',
+      message: isAdmin
+        ? 'Admin account created. You can log in.'
+        : 'Account created. Waiting for admin approval.',
     };
   }
 
@@ -82,18 +98,20 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    if (!user.emailVerified) {
-      throw new UnauthorizedException(
-        'email not verified Contact srivastava.ishan.work@gmail.com for verification',
-      );
-    }
-
+    // Check the password before approval so a wrong password does not reveal
+    // that an account is pending.
     const isPasswordValid = await bcrypt.compare(
       loginDto.password,
       user.passwordHash,
     );
     if (!isPasswordValid) {
       throw new UnauthorizedException('Invalid credentials');
+    }
+
+    if (!user.emailVerified) {
+      throw new UnauthorizedException(
+        'Waiting for admin approval. Ask your server admin.',
+      );
     }
 
     return this.generateAuthParams(user.id, user.email);
