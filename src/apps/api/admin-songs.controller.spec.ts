@@ -19,6 +19,12 @@ import { SongJobsService } from '../../modules/song/song-jobs.service';
 import { AdminGuard } from '../../infrastructure/common/guards/admin.guard';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
 
+// youtubei.js ships ESM only, which jest cannot load; stub it out so the
+// transitively imported recommendation module can be instantiated.
+jest.mock('youtubei.js', () => ({
+  Innertube: { create: jest.fn() },
+}));
+
 const osActual = jest.requireActual('os') as typeof osType;
 
 function configService(mode?: string) {

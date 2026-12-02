@@ -12,6 +12,12 @@ import {
   saveRuntimeConfig,
 } from '../../infrastructure/config/runtime-config';
 
+// youtubei.js ships ESM only, which jest cannot load; stub it out so the
+// transitively imported recommendation module can be instantiated.
+jest.mock('youtubei.js', () => ({
+  Innertube: { create: jest.fn() },
+}));
+
 const ENV_KEYS = [
   'CONFIG_PATH',
   'STORAGE_MODE',

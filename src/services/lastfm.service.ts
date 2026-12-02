@@ -106,7 +106,7 @@ function extractArtistName(
   return '';
 }
 
-function buildLastFmTrackId(title: string, artist: string): string | null {
+export function buildLastFmTrackId(title: string, artist: string): string | null {
   const normalizedTitle = normalizeString(title);
   const normalizedArtist = normalizeString(artist);
 

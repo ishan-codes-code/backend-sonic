@@ -6,6 +6,12 @@ import { WorkerModule } from '../worker/worker.module';
 import { AdminGuard } from '../../infrastructure/common/guards/admin.guard';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
 
+// youtubei.js ships ESM only, which jest cannot load; stub it out so the
+// transitively imported recommendation module can be instantiated.
+jest.mock('youtubei.js', () => ({
+  Innertube: { create: jest.fn() },
+}));
+
 function dbMock() {
   const findMany = jest.fn();
   const findFirst = jest.fn();
