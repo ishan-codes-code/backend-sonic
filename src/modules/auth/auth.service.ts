@@ -7,6 +7,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { AuthUsersService } from './auth-users.service';
 import { AuthSessionsService } from './auth-sessions.service';
 import { SignupDto } from './dto/signup.dto';
@@ -18,6 +19,21 @@ import { verifySetupToken } from '../../infrastructure/config/runtime-config';
 export interface JwtPayload {
   sub: string;
   email: string;
+  sessionId?: string;
+}
+
+export function hashRefreshToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function isBcryptHash(hash: string): boolean {
+  return hash.startsWith('$2');
+}
+
+function shaMatches(token: string, expectedHex: string): boolean {
+  const actual = Buffer.from(hashRefreshToken(token));
+  const expected = Buffer.from(expectedHex);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 @Injectable()
@@ -126,10 +142,10 @@ export class AuthService {
       throw new UnauthorizedException('Refresh token expired');
     }
 
-    const isRefreshTokenValid = await bcrypt.compare(
-      refreshDto.refreshToken,
-      session.refreshTokenHash,
-    );
+    const previousHash = session.refreshTokenHash;
+    const isRefreshTokenValid = isBcryptHash(previousHash)
+      ? await bcrypt.compare(refreshDto.refreshToken, previousHash)
+      : shaMatches(refreshDto.refreshToken, previousHash);
     if (!isRefreshTokenValid) {
       throw new UnauthorizedException('Invalid refresh token');
     }
@@ -139,9 +155,43 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
-    // Rotates the refresh token
-    await this.authSessionsService.delete(session.id);
-    return this.generateAuthParams(user.id, user.email);
+    // Rotate in place, keeping the session ID. The conditional update makes
+    // concurrent refreshes with the same token resolve to a single winner.
+    const refreshSecret = this.configService.get<string>('jwt.refreshSecret');
+    const refreshExpiresIn = this.configService.get<string>(
+      'jwt.refreshExpiresIn',
+    );
+    const refreshToken = await this.jwtService.signAsync(
+      {
+        sub: user.id,
+        email: user.email,
+        sessionId: session.id,
+        jti: randomUUID(),
+      },
+      { secret: refreshSecret, expiresIn: refreshExpiresIn as any },
+    );
+    const decodedRefresh = this.jwtService.decode(refreshToken) as any;
+    const expiresAt = new Date(decodedRefresh.exp * 1000);
+    const updated = await this.authSessionsService.updateHashIfMatches(
+      session.id,
+      previousHash,
+      hashRefreshToken(refreshToken),
+      expiresAt,
+    );
+    if (!updated) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    const accessSecret = this.configService.get<string>('jwt.accessSecret');
+    const accessExpiresIn = this.configService.get<string>(
+      'jwt.accessExpiresIn',
+    );
+    const accessToken = await this.jwtService.signAsync(
+      { sub: user.id, email: user.email, sessionId: session.id },
+      { secret: accessSecret, expiresIn: accessExpiresIn as any },
+    );
+
+    return { accessToken, refreshToken };
   }
 
   async logout(sessionId: string) {
@@ -150,9 +200,30 @@ export class AuthService {
     return { message: 'Logged out successfully' };
   }
 
-  private async generateAuthParams(userId: string, email: string) {
-    const payload: JwtPayload = { sub: userId, email };
+  async createHistoryToken(userId: string, sessionId?: string) {
+    if (!sessionId) {
+      throw new UnauthorizedException('Session required');
+    }
+    const session = await this.authSessionsService.findById(sessionId);
+    if (
+      !session ||
+      session.userId !== userId ||
+      session.expiresAt < new Date()
+    ) {
+      throw new UnauthorizedException('Invalid session');
+    }
+    const historySecret = this.configService.get<string>('jwt.historySecret');
+    if (!historySecret) {
+      throw new InternalServerErrorException('History token unavailable');
+    }
+    const historyToken = await this.jwtService.signAsync(
+      { sub: userId, sessionId, purpose: 'progress-sync' },
+      { secret: historySecret, expiresIn: '30d' as any },
+    );
+    return { historyToken };
+  }
 
+  private async generateAuthParams(userId: string, email: string) {
     const accessSecret = this.configService.get<string>('jwt.accessSecret');
     const accessExpiresIn = this.configService.get<string>(
       'jwt.accessExpiresIn',
@@ -163,43 +234,26 @@ export class AuthService {
       'jwt.refreshExpiresIn',
     );
 
-    const accessToken = await this.jwtService.signAsync(payload, {
-      secret: accessSecret,
-      expiresIn: accessExpiresIn as any,
-    });
-
-    // Create a temporary session just to get an ID and reserve the row
-    const sessionPlaceholder = await this.authSessionsService.create({
-      userId,
-      refreshTokenHash: 'placeholder',
-      expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30), // Default 30 days
-    });
-
-    // Sign refresh token with session ID injected
+    const sessionId = randomUUID();
     const refreshToken = await this.jwtService.signAsync(
-      { sub: userId, email, sessionId: sessionPlaceholder.id },
+      { sub: userId, email, sessionId, jti: randomUUID() },
       { secret: refreshSecret, expiresIn: refreshExpiresIn as any },
     );
 
-    // Hash it
-    const salt = await bcrypt.genSalt(10);
-    const refreshTokenHash = await bcrypt.hash(refreshToken, salt);
-
-    // Decode to get exactly when the refresh token will expire
     const decodedRefresh = this.jwtService.decode(refreshToken) as any;
     const expiresAt = new Date(decodedRefresh.exp * 1000);
 
-    // Update real session.
-    // Drizzle doesn't have an update method implemented in our service yet.
-    // Let's implement an update method or rewrite delete + create.
-    // Instead of update, I can just delete and recreate real fast.
-    await this.authSessionsService.delete(sessionPlaceholder.id);
     await this.authSessionsService.create({
-      id: sessionPlaceholder.id, // specify the same ID
+      id: sessionId,
       userId,
-      refreshTokenHash,
+      refreshTokenHash: hashRefreshToken(refreshToken),
       expiresAt,
     });
+
+    const accessToken = await this.jwtService.signAsync(
+      { sub: userId, email, sessionId },
+      { secret: accessSecret, expiresIn: accessExpiresIn as any },
+    );
 
     return {
       accessToken,

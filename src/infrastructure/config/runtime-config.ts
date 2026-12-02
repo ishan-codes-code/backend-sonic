@@ -23,6 +23,7 @@ const DEFAULTS: Record<string, string | undefined> = {
   STORAGE_MODE: undefined,
   JWT_ACCESS_SECRET: undefined,
   JWT_REFRESH_SECRET: undefined,
+  JWT_HISTORY_SECRET: undefined,
   JWT_ACCESS_EXPIRES_IN: '15m',
   JWT_REFRESH_EXPIRES_IN: '30d',
   JWT_PLAYBACK_SECRET: undefined,
@@ -50,7 +51,7 @@ const DEFAULTS: Record<string, string | undefined> = {
 };
 
 export const RUNTIME_CONFIG_KEYS = Object.keys(DEFAULTS).filter(
-  (key) => key !== 'TERMUX_PREFIX',
+  (key) => key !== 'TERMUX_PREFIX' && key !== 'JWT_HISTORY_SECRET',
 );
 
 export const SETUP_CONFIG_KEYS = [...RUNTIME_CONFIG_KEYS];
@@ -195,6 +196,7 @@ export function loadRuntimeConfig(
     const secrets = [
       'JWT_ACCESS_SECRET',
       'JWT_REFRESH_SECRET',
+      'JWT_HISTORY_SECRET',
       'WORKER_SECRET',
     ] as const;
     const missing = secrets.filter(
