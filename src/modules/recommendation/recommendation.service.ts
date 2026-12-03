@@ -47,7 +47,7 @@ export class RecommendationService {
   private readonly maxLimit = 50;
   private readonly recentSeedLimit = 3;
   private readonly recentHistoryScanLimit = 40;
-  private readonly perSeedFetchLimit = 15;
+  private readonly perSeedFetchLimit = 25;
 
   constructor(
     private readonly ytMusicService: YtMusicService,
@@ -95,11 +95,19 @@ export class RecommendationService {
     seed: RecentSeed,
   ): Promise<LastFmTrackMetadata[]> {
     const key = `${seed.normalizedTrackName}:${normalizeString(seed.apiArtistName)}`;
+    const startedAt = Date.now();
     const cached = this.getCachedSeedTracks(key);
-    if (cached) return cached;
+    if (cached) {
+      this.logSeedResult(seed, 'cache hit', cached.length, startedAt);
+      return cached;
+    }
 
     const inFlight = this.inFlightSeedFetches.get(key);
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      const tracks = await inFlight;
+      this.logSeedResult(seed, 'shared', tracks.length, startedAt);
+      return tracks;
+    }
 
     const fetchPromise = this.ytMusicService
       .getSimilarTracks(
@@ -125,7 +133,20 @@ export class RecommendationService {
         this.inFlightSeedFetches.delete(key);
       });
     this.inFlightSeedFetches.set(key, fetchPromise);
-    return fetchPromise;
+    const tracks = await fetchPromise;
+    this.logSeedResult(seed, 'fetched', tracks.length, startedAt);
+    return tracks;
+  }
+
+  private logSeedResult(
+    seed: RecentSeed,
+    outcome: 'cache hit' | 'fetched' | 'shared',
+    trackCount: number,
+    startedAt: number,
+  ): void {
+    this.logger.log(
+      `Radio seed "${seed.trackName}" by "${seed.artistName}": ${outcome} (${trackCount} tracks, ${Date.now() - startedAt}ms)`,
+    );
   }
 
   private getCachedSeedTracks(key: string): LastFmTrackMetadata[] | undefined {

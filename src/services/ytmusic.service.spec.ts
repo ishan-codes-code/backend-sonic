@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { YtMusicService } from './ytmusic.service';
 import { Innertube } from 'youtubei.js';
 
@@ -239,5 +240,165 @@ describe('YtMusicService', () => {
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it('resets the session after a mid-call failure so the next call starts fresh', async () => {
+    const search = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('search down'))
+      .mockResolvedValue(searchResult('seed1'));
+    const getUpNext = jest.fn().mockResolvedValue({
+      contents: [
+        {
+          video_id: 'v1',
+          title: 'Fresh Start',
+          artists: [{ name: 'New Session Artist' }],
+        },
+      ],
+    });
+    mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+    await expect(service.getSimilarTracks('Seed', 'A', 10)).rejects.toThrow(
+      'search down',
+    );
+    await expect(service.getSimilarTracks('Seed', 'A', 10)).resolves.toEqual([
+      {
+        title: 'Fresh Start',
+        artist: 'New Session Artist',
+        image: null,
+        duration: null,
+        lastfmId: 'fresh start-new session artist',
+      },
+    ]);
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a stale call wipe a newer session', async () => {
+    let rejectFirstSearch!: (error: Error) => void;
+    const firstSearch = new Promise<never>((_, reject) => {
+      rejectFirstSearch = reject;
+    });
+    const search = jest
+      .fn()
+      .mockReturnValueOnce(firstSearch)
+      .mockRejectedValueOnce(new Error('fast failure'))
+      .mockResolvedValue({ contents: [] });
+    mockCreate.mockResolvedValue({
+      music: { search, getUpNext: jest.fn() },
+    });
+
+    const staleCall = service.getSimilarTracks('Stale', 'A', 5);
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(service.getSimilarTracks('Fast', 'B', 5)).rejects.toThrow(
+      'fast failure',
+    );
+    await expect(service.getSimilarTracks('Next', 'C', 5)).resolves.toEqual([]);
+    rejectFirstSearch(new Error('stale failure'));
+    await expect(staleCall).rejects.toThrow('stale failure');
+    await expect(service.getSimilarTracks('Last', 'D', 5)).resolves.toEqual([]);
+
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it('warm-up swallows a rejected creation and warns once', async () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      const search = jest.fn().mockResolvedValue(searchResult('seed1'));
+      mockCreate
+        .mockRejectedValueOnce(new Error('warmup down'))
+        .mockResolvedValue({
+          music: {
+            search,
+            getUpNext: jest.fn().mockResolvedValue({ contents: [] }),
+          },
+        });
+
+      service.onModuleInit();
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('warmup down'),
+      );
+
+      await expect(service.getSimilarTracks('Seed', 'A', 10)).resolves.toEqual(
+        [],
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('warm-up swallows a synchronous throw and warns once', async () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      mockCreate
+        .mockImplementationOnce(() => {
+          throw new Error('sync boom');
+        })
+        .mockResolvedValue({
+          music: {
+            search: jest.fn().mockResolvedValue(searchResult('seed1')),
+            getUpNext: jest.fn().mockResolvedValue({ contents: [] }),
+          },
+        });
+
+      service.onModuleInit();
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('sync boom'),
+      );
+
+      await expect(service.getSimilarTracks('Seed', 'A', 10)).resolves.toEqual(
+        [],
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('does not let a late creation failure wipe a newer session', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectFirstCreation!: (error: Error) => void;
+      const firstCreation = new Promise<never>((_, reject) => {
+        rejectFirstCreation = reject;
+      });
+      mockCreate.mockReturnValueOnce(firstCreation).mockResolvedValue({
+        music: {
+          search: jest.fn().mockResolvedValue(searchResult('seed1')),
+          getUpNext: jest.fn().mockResolvedValue({ contents: [] }),
+        },
+      });
+
+      const timedOut = service.getSimilarTracks('Slow', 'A', 5);
+      const timeoutAssertion = expect(timedOut).rejects.toThrow(/timed out/);
+      await jest.advanceTimersByTimeAsync(8000);
+      await timeoutAssertion;
+
+      await expect(service.getSimilarTracks('Next', 'B', 5)).resolves.toEqual(
+        [],
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+
+      rejectFirstCreation(new Error('late creation failure'));
+      // Reactions run in attach order and the service attached first, so
+      // awaiting our own branch guarantees its handler has already run.
+      await firstCreation.catch(() => undefined);
+      await expect(service.getSimilarTracks('Last', 'C', 5)).resolves.toEqual(
+        [],
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { Innertube } from 'youtubei.js';
 import { buildLastFmTrackId, LastFmTrackMetadata } from './lastfm.service';
@@ -95,17 +95,33 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 @Injectable()
-export class YtMusicService {
+export class YtMusicService implements OnModuleInit {
+  private readonly logger = new Logger(YtMusicService.name);
   private innertubePromise: Promise<Innertube> | null = null;
+
+  onModuleInit(): void {
+    try {
+      this.getInnertube().catch((error: unknown) => {
+        this.logger.warn(`YtMusic warm-up failed: ${this.errorMessage(error)}`);
+      });
+    } catch (error: unknown) {
+      this.logger.warn(`YtMusic warm-up failed: ${this.errorMessage(error)}`);
+    }
+  }
+
+  private errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
 
   private getInnertube(): Promise<Innertube> {
     if (!this.innertubePromise) {
-      this.innertubePromise = Innertube.create({
+      const promise = Innertube.create({
         fetch: createYtMusicFetch(),
       }).catch((error) => {
-        this.innertubePromise = null;
+        if (this.innertubePromise === promise) this.innertubePromise = null;
         throw error;
       });
+      this.innertubePromise = promise;
     }
     return this.innertubePromise;
   }
@@ -115,21 +131,30 @@ export class YtMusicService {
     artist: string,
     limit: number,
   ): Promise<LastFmTrackMetadata[]> {
-    return withTimeout(
-      this.fetchSimilarTracks(title, artist, limit),
-      YTMUSIC_TIMEOUT_MS,
-    );
+    if (!Number.isFinite(limit) || limit <= 0) return [];
+    const sessionPromise = this.getInnertube();
+    try {
+      return await withTimeout(
+        this.fetchSimilarTracks(sessionPromise, title, artist, limit),
+        YTMUSIC_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (this.innertubePromise === sessionPromise) {
+        this.innertubePromise = null;
+      }
+      throw error;
+    }
   }
 
   private async fetchSimilarTracks(
+    sessionPromise: Promise<Innertube>,
     title: string,
     artist: string,
     limit: number,
   ): Promise<LastFmTrackMetadata[]> {
-    if (!Number.isFinite(limit) || limit <= 0) return [];
     const safeLimit = Math.floor(limit);
 
-    const yt = await this.getInnertube();
+    const yt = await sessionPromise;
     const search = await yt.music.search(`${title} ${artist}`, {
       type: 'song',
     });

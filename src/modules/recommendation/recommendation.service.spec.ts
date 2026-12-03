@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { RecommendationService } from './recommendation.service';
 import type { LastFmTrackMetadata } from '../../services/lastfm.service';
 import { YtMusicService } from '../../services/ytmusic.service';
@@ -235,6 +236,64 @@ describe('RecommendationService', () => {
     expect(first).toEqual(second);
     expect(first).toHaveLength(1);
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs one line per seed for fetched, cache hit, and shared outcomes', async () => {
+    const logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    try {
+      listeningService.getUserHistory.mockResolvedValue([
+        historyEvent('seed-1', 'Seed One', 'Artist One'),
+      ] as any);
+      ytMusicService.getSimilarTracks.mockImplementation(
+        () =>
+          new Promise<LastFmTrackMetadata[]>((resolve) =>
+            setTimeout(
+              () =>
+                resolve([
+                  {
+                    title: 'Logged Track',
+                    artist: 'Logged Artist',
+                    image: null,
+                    duration: null,
+                    lastfmId: null,
+                  },
+                ]),
+              10,
+            ),
+          ),
+      );
+
+      await service.getRecommendationsForUser('user-1', 5);
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Radio seed "Seed One" by "Artist One": fetched \(1 tracks, \d+ms\)$/,
+        ),
+      );
+
+      await service.getRecommendationsForUser('user-1', 5);
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Radio seed "Seed One" by "Artist One": cache hit \(1 tracks, \d+ms\)$/,
+        ),
+      );
+
+      listeningService.getUserHistory.mockResolvedValue([
+        historyEvent('seed-2', 'Seed Two', 'Artist Two'),
+      ] as any);
+      await Promise.all([
+        service.getRecommendationsForUser('user-1', 5),
+        service.getRecommendationsForUser('user-1', 5),
+      ]);
+      const sharedLines = logSpy.mock.calls.filter(([message]) =>
+        /: shared \(1 tracks, \d+ms\)$/.test(String(message)),
+      );
+      expect(sharedLines).toHaveLength(1);
+      expect(logSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('runs at most 2 upstream calls concurrently', async () => {
@@ -505,12 +564,12 @@ describe('RecommendationService', () => {
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Manual Seed',
       'Manual Artist',
-      expect.any(Number),
+      25,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Auto Seed',
       'Auto Artist',
-      expect.any(Number),
+      25,
     );
   });
 
@@ -565,13 +624,13 @@ describe('RecommendationService', () => {
       1,
       'Auto Seed',
       'Auto Artist',
-      expect.any(Number),
+      25,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenNthCalledWith(
       2,
       'Manual Seed',
       'Manual Artist',
-      expect.any(Number),
+      25,
     );
   });
 
