@@ -115,12 +115,13 @@ export class YtMusicService implements OnModuleInit {
 
   private getInnertube(): Promise<Innertube> {
     if (!this.innertubePromise) {
-      this.innertubePromise = Innertube.create({
+      const promise = Innertube.create({
         fetch: createYtMusicFetch(),
       }).catch((error) => {
-        this.innertubePromise = null;
+        if (this.innertubePromise === promise) this.innertubePromise = null;
         throw error;
       });
+      this.innertubePromise = promise;
     }
     return this.innertubePromise;
   }

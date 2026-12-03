@@ -364,4 +364,41 @@ describe('YtMusicService', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('does not let a late creation failure wipe a newer session', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectFirstCreation!: (error: Error) => void;
+      const firstCreation = new Promise<never>((_, reject) => {
+        rejectFirstCreation = reject;
+      });
+      mockCreate.mockReturnValueOnce(firstCreation).mockResolvedValue({
+        music: {
+          search: jest.fn().mockResolvedValue(searchResult('seed1')),
+          getUpNext: jest.fn().mockResolvedValue({ contents: [] }),
+        },
+      });
+
+      const timedOut = service.getSimilarTracks('Slow', 'A', 5);
+      const timeoutAssertion = expect(timedOut).rejects.toThrow(/timed out/);
+      await jest.advanceTimersByTimeAsync(8000);
+      await timeoutAssertion;
+
+      await expect(service.getSimilarTracks('Next', 'B', 5)).resolves.toEqual(
+        [],
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+
+      rejectFirstCreation(new Error('late creation failure'));
+      // Reactions run in attach order and the service attached first, so
+      // awaiting our own branch guarantees its handler has already run.
+      await firstCreation.catch(() => undefined);
+      await expect(service.getSimilarTracks('Last', 'C', 5)).resolves.toEqual(
+        [],
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
