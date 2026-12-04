@@ -229,6 +229,8 @@ export class RecommendationService {
     }
 
     for (const event of history) {
+      if (seeds.length >= this.recentSeedLimit) break;
+
       const seed = this.toRecentSeed(event, seeds.length, 1); // 1x multiplier
       if (!seed) continue;
 
@@ -240,8 +242,6 @@ export class RecommendationService {
 
       seen.add(key);
       seeds.push(seed);
-
-      if (seeds.length >= this.recentSeedLimit) break;
     }
 
     return seeds;

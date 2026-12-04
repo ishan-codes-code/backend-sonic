@@ -67,13 +67,12 @@ export class ListeningService {
 
     if (lastEvent) {
       const newDuration = dto.durationListenedSeconds ?? 0;
-      const oldDuration = lastEvent.durationListenedSeconds ?? 0;
 
       const [updated] = await this.db
         .update(schema.listeningEvents)
         .set({
-          durationListenedSeconds: Math.max(newDuration, oldDuration),
-          completed: (lastEvent.completed ?? false) || (dto.completed ?? false),
+          durationListenedSeconds: sql`GREATEST(COALESCE(${schema.listeningEvents.durationListenedSeconds}, 0), ${newDuration})`,
+          completed: sql`COALESCE(${schema.listeningEvents.completed}, false) OR ${dto.completed ?? false}`,
           playedAt: sql`now()`,
         })
         .where(eq(schema.listeningEvents.id, lastEvent.id))

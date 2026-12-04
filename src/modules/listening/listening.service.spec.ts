@@ -1,5 +1,6 @@
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { ListeningService } from './listening.service';
 
 describe('ListeningService', () => {
@@ -73,9 +74,15 @@ describe('ListeningService', () => {
     expect(db.update).toHaveBeenCalledTimes(1);
     expect(db.insert).not.toHaveBeenCalled();
     const setArg = db.mocks.updateSet.mock.calls[0][0];
-    expect(setArg.durationListenedSeconds).toBe(100);
-    expect(setArg.completed).toBe(false);
-    expect(setArg.playedAt).toBeInstanceOf(SQL);
+    expect(rendered(setArg.durationListenedSeconds)).toEqual({
+      sql: 'GREATEST(COALESCE("listening_events"."duration_listened_seconds", 0), $1)',
+      params: [50],
+    });
+    expect(rendered(setArg.completed)).toEqual({
+      sql: 'COALESCE("listening_events"."completed", false) OR $1',
+      params: [false],
+    });
+    expect(rendered(setArg.playedAt)).toEqual({ sql: 'now()', params: [] });
   });
 
   it('never turns completed back to false and never drops duration on replay', async () => {
@@ -99,9 +106,15 @@ describe('ListeningService', () => {
     ).resolves.toEqual(updatedEvent);
 
     const setArg = db.mocks.updateSet.mock.calls[0][0];
-    expect(setArg.durationListenedSeconds).toBe(200);
-    expect(setArg.completed).toBe(true);
-    expect(setArg.playedAt).toBeInstanceOf(SQL);
+    expect(rendered(setArg.durationListenedSeconds)).toEqual({
+      sql: 'GREATEST(COALESCE("listening_events"."duration_listened_seconds", 0), $1)',
+      params: [30],
+    });
+    expect(rendered(setArg.completed)).toEqual({
+      sql: 'COALESCE("listening_events"."completed", false) OR $1',
+      params: [false],
+    });
+    expect(rendered(setArg.playedAt)).toEqual({ sql: 'now()', params: [] });
   });
 
   it('merges completion when the replay completes the song', async () => {
@@ -129,9 +142,15 @@ describe('ListeningService', () => {
     ).resolves.toEqual(updatedEvent);
 
     const setArg = db.mocks.updateSet.mock.calls[0][0];
-    expect(setArg.durationListenedSeconds).toBe(180);
-    expect(setArg.completed).toBe(true);
-    expect(setArg.playedAt).toBeInstanceOf(SQL);
+    expect(rendered(setArg.durationListenedSeconds)).toEqual({
+      sql: 'GREATEST(COALESCE("listening_events"."duration_listened_seconds", 0), $1)',
+      params: [180],
+    });
+    expect(rendered(setArg.completed)).toEqual({
+      sql: 'COALESCE("listening_events"."completed", false) OR $1',
+      params: [true],
+    });
+    expect(rendered(setArg.playedAt)).toEqual({ sql: 'now()', params: [] });
   });
 
   describe.each([
@@ -276,6 +295,11 @@ describe('ListeningService', () => {
     }
   });
 });
+
+function rendered(value: SQL) {
+  const { sql, params } = new PgDialect().sqlToQuery(value);
+  return { sql, params };
+}
 
 function createDbMock({
   updatedEvents = [],
