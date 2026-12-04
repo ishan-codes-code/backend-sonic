@@ -199,6 +199,82 @@ describe('ListeningService', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('syncProgress logs the cause code and message without SQL or params', async () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      const db = createDbMock();
+      const service = new ListeningService(db as any);
+      const failure = Object.assign(
+        new Error(
+          'Failed query: select * from "songs" where "id" = $1\nparams: secret-song-id',
+        ),
+        {
+          cause: Object.assign(new Error('connection refused'), {
+            code: 'ECONNREFUSED',
+          }),
+        },
+      );
+      jest.spyOn(service, 'recordPlay').mockRejectedValue(failure);
+
+      await expect(
+        service.syncProgress('user-1', {
+          mediaId: 'song-9',
+          position: 10,
+          duration: 200,
+          timestamp: 0,
+        }),
+      ).resolves.toEqual({ success: true });
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const message = String(warnSpy.mock.calls[0][0]);
+      expect(message).toContain('song-9');
+      expect(message).toContain('ECONNREFUSED');
+      expect(message).toContain('connection refused');
+      expect(message).not.toContain('Failed query');
+      expect(message).not.toContain('select * from');
+      expect(message).not.toContain('secret-song-id');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('syncProgress never logs a message starting with "Failed query"', async () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      const db = createDbMock();
+      const service = new ListeningService(db as any);
+      jest
+        .spyOn(service, 'recordPlay')
+        .mockRejectedValue(
+          new Error(
+            'Failed query: select * from "songs"\nparams: secret-song-id',
+          ),
+        );
+
+      await expect(
+        service.syncProgress('user-1', {
+          mediaId: 'song-9',
+          position: 10,
+          duration: 200,
+          timestamp: 0,
+        }),
+      ).resolves.toEqual({ success: true });
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const message = String(warnSpy.mock.calls[0][0]);
+      expect(message).toContain('database query failed');
+      expect(message).not.toContain('Failed query');
+      expect(message).not.toContain('select * from');
+      expect(message).not.toContain('secret-song-id');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
 
 function createDbMock({

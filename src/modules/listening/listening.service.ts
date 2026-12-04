@@ -11,6 +11,7 @@ import * as schema from '../../infrastructure/database/schema';
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { ProgressSyncDto, RecordPlayDto } from './dto/listening.dto';
 import { TasteSignalDto } from './dto/taste-signal.dto';
+import { dbErrorDetails } from '../../shared/utils/db-error.utils';
 
 @Injectable()
 export class ListeningService {
@@ -173,13 +174,10 @@ export class ListeningService {
       return { success: true };
     } catch (error) {
       // Return 200 (success: true) even on failure to not disrupt RNTP background syncs
-      const code = (error as { code?: unknown } | null)?.code;
-      const message = error instanceof Error ? error.message : String(error);
+      const { code, message } = dbErrorDetails(error);
       this.logger.warn(
         `Progress sync failed for song ${dto.mediaId}` +
-          (typeof code === 'string' || typeof code === 'number'
-            ? ` (code ${code})`
-            : '') +
+          (code !== undefined ? ` (code ${code})` : '') +
           `: ${message}`,
       );
       return { success: true };

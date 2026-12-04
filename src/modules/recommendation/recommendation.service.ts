@@ -5,6 +5,7 @@ import { splitArtists } from '../../shared/utils/artist.utils';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ListeningService } from '../listening/listening.service';
 import { SongCatalogService } from '../song/song-catalog.service';
+import { dbErrorDetails } from '../../shared/utils/db-error.utils';
 
 interface SeedCacheEntry {
   expiresAt: number;
@@ -253,9 +254,11 @@ export class RecommendationService {
     try {
       song = await this.songCatalogService.findById(seedSongId);
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : String(error);
+      const { code, message } = dbErrorDetails(error);
       this.logger.warn(
-        `Anchor seed lookup failed for song "${seedSongId}": ${msg}`,
+        `Anchor seed lookup failed for song "${seedSongId}"` +
+          (code !== undefined ? ` (code ${code})` : '') +
+          `: ${message}`,
       );
       return null;
     }

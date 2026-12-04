@@ -912,6 +912,51 @@ describe('RecommendationService', () => {
     }
   });
 
+  it('logs the cause code and message without SQL or params when the anchor lookup fails', async () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      songCatalogService.findById.mockRejectedValue(
+        Object.assign(
+          new Error(
+            'Failed query: select * from "songs" where "id" = $1\nparams: secret-song-id',
+          ),
+          {
+            cause: Object.assign(new Error('connection refused'), {
+              code: 'ECONNREFUSED',
+            }),
+          },
+        ),
+      );
+      listeningService.getUserHistory.mockResolvedValue([
+        historyEvent('seed-1', 'Seed One', 'Artist One'),
+      ] as any);
+      ytMusicService.getSimilarTracks.mockResolvedValue([
+        {
+          title: 'History Similar',
+          artist: 'Similar Artist',
+          image: null,
+          duration: null,
+          lastfmId: null,
+        },
+      ]);
+
+      await service.getRecommendationsForUser('user-1', 10, 'anchor-song-id');
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const message = String(warnSpy.mock.calls[0][0]);
+      expect(message).toContain('anchor-song-id');
+      expect(message).toContain('ECONNREFUSED');
+      expect(message).toContain('connection refused');
+      expect(message).not.toContain('Failed query');
+      expect(message).not.toContain('select * from');
+      expect(message).not.toContain('secret-song-id');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('ignores an anchor song with no usable title or artist', async () => {
     songCatalogService.findById
       .mockResolvedValueOnce({
