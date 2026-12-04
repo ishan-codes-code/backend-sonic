@@ -2,17 +2,21 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import * as schema from '../../infrastructure/database/schema';
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { ProgressSyncDto, RecordPlayDto } from './dto/listening.dto';
 import { TasteSignalDto } from './dto/taste-signal.dto';
+import { dbErrorDetails } from '../../shared/utils/db-error.utils';
 
 @Injectable()
 export class ListeningService {
+  private readonly logger = new Logger(ListeningService.name);
+
   constructor(
     @Inject(DRIZZLE_PROVIDER)
     private readonly db: NeonHttpDatabase<typeof schema>,
@@ -63,27 +67,17 @@ export class ListeningService {
 
     if (lastEvent) {
       const newDuration = dto.durationListenedSeconds ?? 0;
-      const oldDuration = lastEvent.durationListenedSeconds ?? 0;
 
-      // Update if:
-      // 1. New duration is strictly greater than the recorded duration.
-      // 2. The client is explicitly marking the song completed and it wasn't marked completed before.
-      const shouldUpdate =
-        newDuration > oldDuration ||
-        (dto.completed !== undefined && dto.completed !== lastEvent.completed);
-
-      if (shouldUpdate) {
-        const [updated] = await this.db
-          .update(schema.listeningEvents)
-          .set({
-            durationListenedSeconds: Math.max(newDuration, oldDuration),
-            completed: dto.completed ?? lastEvent.completed,
-          })
-          .where(eq(schema.listeningEvents.id, lastEvent.id))
-          .returning();
-        return updated;
-      }
-      return lastEvent;
+      const [updated] = await this.db
+        .update(schema.listeningEvents)
+        .set({
+          durationListenedSeconds: sql`GREATEST(COALESCE(${schema.listeningEvents.durationListenedSeconds}, 0), ${newDuration})`,
+          completed: sql`COALESCE(${schema.listeningEvents.completed}, false) OR ${dto.completed ?? false}`,
+          playedAt: sql`now()`,
+        })
+        .where(eq(schema.listeningEvents.id, lastEvent.id))
+        .returning();
+      return updated;
     }
 
     // Otherwise insert fresh record with foreign-key constraint safety
@@ -165,14 +159,26 @@ export class ListeningService {
 
   async syncProgress(userId: string, dto: ProgressSyncDto) {
     try {
+      // The player reports every 30s, so anything within 35s of the end counts
+      // as completed; the halfway check protects short songs.
+      const completed =
+        dto.duration > 0 &&
+        dto.duration - dto.position <= 35 &&
+        dto.position >= dto.duration / 2;
       await this.recordPlay(userId, {
         songId: dto.mediaId,
         durationListenedSeconds: Math.floor(dto.position),
-        completed: dto.duration > 0 && dto.duration - dto.position < 5,
+        completed,
       });
       return { success: true };
     } catch (error) {
       // Return 200 (success: true) even on failure to not disrupt RNTP background syncs
+      const { code, message } = dbErrorDetails(error);
+      this.logger.warn(
+        `Progress sync failed for song ${dto.mediaId}` +
+          (code !== undefined ? ` (code ${code})` : '') +
+          `: ${message}`,
+      );
       return { success: true };
     }
   }
