@@ -3,6 +3,7 @@ import { RecommendationService } from './recommendation.service';
 import type { LastFmTrackMetadata } from '../../services/lastfm.service';
 import { YtMusicService } from '../../services/ytmusic.service';
 import { ListeningService } from '../listening/listening.service';
+import { SongCatalogService } from '../song/song-catalog.service';
 
 // youtubei.js ships ESM only, which jest cannot load; the service under test
 // receives a mocked YtMusicService, so the real client is never needed here.
@@ -16,6 +17,7 @@ describe('RecommendationService', () => {
   let listeningService: jest.Mocked<
     Pick<ListeningService, 'getUserHistory' | 'getRecentTasteSignals'>
   >;
+  let songCatalogService: jest.Mocked<Pick<SongCatalogService, 'findById'>>;
 
   beforeEach(() => {
     ytMusicService = {
@@ -26,10 +28,14 @@ describe('RecommendationService', () => {
       getRecentTasteSignals: jest.fn(),
     };
     listeningService.getRecentTasteSignals.mockResolvedValue([] as any);
+    songCatalogService = {
+      findById: jest.fn(),
+    };
 
     service = new RecommendationService(
       ytMusicService as any,
       listeningService as any,
+      songCatalogService as any,
     );
   });
 
@@ -685,7 +691,353 @@ describe('RecommendationService', () => {
       },
     ]);
   });
+
+  it('uses the anchor song as the first seed and excludes it from results', async () => {
+    songCatalogService.findById.mockResolvedValue(
+      anchorSong('Anchor Song', 'Anchor Artist') as any,
+    );
+    listeningService.getUserHistory.mockResolvedValue([
+      historyEvent('history-1', 'History Song', 'History Artist'),
+    ] as any);
+
+    ytMusicService.getSimilarTracks.mockImplementation(
+      async (title: string) => {
+        if (title === 'Anchor Song') {
+          return [
+            {
+              title: 'Anchor Similar',
+              artist: 'Similar Artist',
+              image: null,
+              duration: null,
+              lastfmId: null,
+            },
+            {
+              title: 'Anchor Song',
+              artist: 'Anchor Artist',
+              image: null,
+              duration: null,
+              lastfmId: null,
+            },
+          ];
+        }
+        return [
+          {
+            title: 'History Similar',
+            artist: 'History Similar Artist',
+            image: null,
+            duration: null,
+            lastfmId: null,
+          },
+        ];
+      },
+    );
+
+    await expect(
+      service.getRecommendationsForUser('user-1', 10, 'anchor-song-id'),
+    ).resolves.toEqual([
+      {
+        trackName: 'Anchor Similar',
+        artistName: 'Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+        score: 3,
+      },
+      {
+        trackName: 'History Similar',
+        artistName: 'History Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+        score: 0.5,
+      },
+    ]);
+
+    expect(songCatalogService.findById).toHaveBeenCalledWith('anchor-song-id');
+    expect(ytMusicService.getSimilarTracks).toHaveBeenNthCalledWith(
+      1,
+      'Anchor Song',
+      'Anchor Artist',
+      25,
+    );
+  });
+
+  it('returns anchor results when the user has no history or taste signals', async () => {
+    songCatalogService.findById.mockResolvedValue(
+      anchorSong('Anchor Song', 'Anchor Artist') as any,
+    );
+    listeningService.getUserHistory.mockResolvedValue([]);
+    ytMusicService.getSimilarTracks.mockResolvedValue([
+      {
+        title: 'Anchor Similar',
+        artist: 'Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+      },
+    ]);
+
+    await expect(
+      service.getRecommendationsForUser('user-1', 10, 'anchor-song-id'),
+    ).resolves.toEqual([
+      {
+        trackName: 'Anchor Similar',
+        artistName: 'Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+        score: 3,
+      },
+    ]);
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts the anchor against the seed limit', async () => {
+    songCatalogService.findById.mockResolvedValue(
+      anchorSong('Anchor Song', 'Anchor Artist') as any,
+    );
+    listeningService.getUserHistory.mockResolvedValue([
+      historyEvent('seed-1', 'Seed One', 'Artist One'),
+      historyEvent('seed-2', 'Seed Two', 'Artist Two'),
+      historyEvent('seed-3', 'Seed Three', 'Artist Three'),
+    ] as any);
+    ytMusicService.getSimilarTracks.mockImplementation(
+      async (title: string) => [
+        {
+          title: `Similar to ${title}`,
+          artist: 'Similar Artist',
+          image: null,
+          duration: null,
+          lastfmId: null,
+        },
+      ],
+    );
+
+    await service.getRecommendationsForUser('user-1', 10, 'anchor-song-id');
+
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(3);
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Anchor Song',
+      'Anchor Artist',
+      25,
+    );
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Seed One',
+      'Artist One',
+      25,
+    );
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Seed Two',
+      'Artist Two',
+      25,
+    );
+  });
+
+  it('falls back to history when the anchor id is unknown', async () => {
+    songCatalogService.findById.mockResolvedValue(null);
+    listeningService.getUserHistory.mockResolvedValue([
+      historyEvent('seed-1', 'Seed One', 'Artist One'),
+    ] as any);
+    ytMusicService.getSimilarTracks.mockResolvedValue([
+      {
+        title: 'History Similar',
+        artist: 'Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+      },
+    ]);
+
+    await expect(
+      service.getRecommendationsForUser('user-1', 10, 'unknown-id'),
+    ).resolves.toEqual([
+      {
+        trackName: 'History Similar',
+        artistName: 'Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+        score: 1,
+      },
+    ]);
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(1);
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Seed One',
+      'Artist One',
+      25,
+    );
+  });
+
+  it('falls back to history when the anchor lookup fails', async () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    try {
+      songCatalogService.findById.mockRejectedValue(new Error('db down'));
+      listeningService.getUserHistory.mockResolvedValue([
+        historyEvent('seed-1', 'Seed One', 'Artist One'),
+      ] as any);
+      ytMusicService.getSimilarTracks.mockResolvedValue([
+        {
+          title: 'History Similar',
+          artist: 'Similar Artist',
+          image: null,
+          duration: null,
+          lastfmId: null,
+        },
+      ]);
+
+      await expect(
+        service.getRecommendationsForUser('user-1', 10, 'anchor-song-id'),
+      ).resolves.toEqual([
+        {
+          trackName: 'History Similar',
+          artistName: 'Similar Artist',
+          image: null,
+          duration: null,
+          lastfmId: null,
+          score: 1,
+        },
+      ]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('anchor-song-id'),
+      );
+      expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+        'Seed One',
+        'Artist One',
+        25,
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('ignores an anchor song with no usable title or artist', async () => {
+    songCatalogService.findById
+      .mockResolvedValueOnce({
+        id: 'anchor-no-artists',
+        trackName: 'Anchor Song',
+        duration: 200,
+        artists: [],
+      } as any)
+      .mockResolvedValueOnce({
+        id: 'anchor-empty-names',
+        trackName: '!!!',
+        duration: 200,
+        artists: [{ name: '???', normalizedName: '???' }],
+      } as any);
+    listeningService.getUserHistory
+      .mockResolvedValueOnce([
+        historyEvent('seed-1', 'Seed One', 'Artist One'),
+      ] as any)
+      .mockResolvedValueOnce([
+        historyEvent('seed-2', 'Seed Two', 'Artist Two'),
+      ] as any);
+    ytMusicService.getSimilarTracks.mockResolvedValue([
+      {
+        title: 'History Similar',
+        artist: 'Similar Artist',
+        image: null,
+        duration: null,
+        lastfmId: null,
+      },
+    ]);
+
+    const cases = [
+      {
+        seedSongId: 'anchor-no-artists',
+        title: 'Seed One',
+        artist: 'Artist One',
+      },
+      {
+        seedSongId: 'anchor-empty-names',
+        title: 'Seed Two',
+        artist: 'Artist Two',
+      },
+    ];
+    for (const { seedSongId, title, artist } of cases) {
+      ytMusicService.getSimilarTracks.mockClear();
+      const results = await service.getRecommendationsForUser(
+        'user-1',
+        10,
+        seedSongId,
+      );
+      expect(results).toEqual([
+        {
+          trackName: 'History Similar',
+          artistName: 'Similar Artist',
+          image: null,
+          duration: null,
+          lastfmId: null,
+          score: 1,
+        },
+      ]);
+      expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(1);
+      expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+        title,
+        artist,
+        25,
+      );
+    }
+  });
+
+  it('uses an anchor that duplicates a history song only once', async () => {
+    songCatalogService.findById.mockResolvedValue(
+      anchorSong('Dup Song', 'Dup Artist') as any,
+    );
+    listeningService.getUserHistory.mockResolvedValue([
+      historyEvent('dup', 'Dup Song', 'Dup Artist'),
+      historyEvent('other', 'Other Song', 'Other Artist'),
+    ] as any);
+    ytMusicService.getSimilarTracks.mockImplementation(
+      async (title: string) => [
+        {
+          title: `Similar to ${title}`,
+          artist: 'Similar Artist',
+          image: null,
+          duration: null,
+          lastfmId: null,
+        },
+      ],
+    );
+
+    const results = await service.getRecommendationsForUser(
+      'user-1',
+      10,
+      'anchor-song-id',
+    );
+
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(2);
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Dup Song',
+      'Dup Artist',
+      25,
+    );
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Other Song',
+      'Other Artist',
+      25,
+    );
+    expect(results.map((track) => track.trackName)).toEqual([
+      'Similar to Dup Song',
+      'Similar to Other Song',
+    ]);
+  });
 });
+
+function anchorSong(trackName: string, artistName: string) {
+  return {
+    id: 'anchor-song-id',
+    trackName,
+    duration: 200,
+    artists: [
+      {
+        name: artistName,
+        normalizedName: artistName.toLowerCase(),
+      },
+    ],
+  };
+}
 
 function historyEvent(
   id: string,

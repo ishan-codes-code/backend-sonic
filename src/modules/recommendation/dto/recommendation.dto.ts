@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
 
 export class RecommendationQueryDto {
   @IsInt()
@@ -8,4 +8,8 @@ export class RecommendationQueryDto {
   @Max(50)
   @Type(() => Number)
   limit?: number = 20;
+
+  @IsUUID()
+  @IsOptional()
+  seedSongId?: string;
 }

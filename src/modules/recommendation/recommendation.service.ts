@@ -4,6 +4,7 @@ import { YtMusicService } from '../../services/ytmusic.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ListeningService } from '../listening/listening.service';
+import { SongCatalogService } from '../song/song-catalog.service';
 
 interface SeedCacheEntry {
   expiresAt: number;
@@ -52,14 +53,16 @@ export class RecommendationService {
   constructor(
     private readonly ytMusicService: YtMusicService,
     private readonly listeningService: ListeningService,
+    private readonly songCatalogService: SongCatalogService,
   ) {}
 
   async getRecommendationsForUser(
     userId: string,
     limit: number,
+    seedSongId?: string,
   ): Promise<RecommendationTrack[]> {
     const safeLimit = this.normalizeLimit(limit);
-    const seeds = await this.getRecentSeeds(userId);
+    const seeds = await this.getRecentSeeds(userId, seedSongId);
 
     if (seeds.length === 0) {
       return [];
@@ -179,7 +182,24 @@ export class RecommendationService {
     return results;
   }
 
-  private async getRecentSeeds(userId: string): Promise<RecentSeed[]> {
+  private async getRecentSeeds(
+    userId: string,
+    seedSongId?: string,
+  ): Promise<RecentSeed[]> {
+    const seeds: RecentSeed[] = [];
+    const seen = new Set<string>();
+
+    const anchor = await this.getAnchorSeed(seedSongId);
+    if (anchor) {
+      seen.add(
+        this.getTrackKey(
+          anchor.normalizedTrackName,
+          anchor.normalizedArtistName,
+        ),
+      );
+      seeds.push(anchor);
+    }
+
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
     const tasteSignals = await this.listeningService.getRecentTasteSignals(
       userId,
@@ -192,9 +212,6 @@ export class RecommendationService {
       this.recentHistoryScanLimit,
       0,
     );
-
-    const seeds: RecentSeed[] = [];
-    const seen = new Set<string>();
 
     for (const signal of tasteSignals) {
       const seed = this.toRecentSeed(signal, seeds.length, 3); // 3x multiplier
@@ -227,6 +244,27 @@ export class RecommendationService {
     }
 
     return seeds;
+  }
+
+  private async getAnchorSeed(seedSongId?: string): Promise<RecentSeed | null> {
+    if (!seedSongId) return null;
+
+    let song;
+    try {
+      song = await this.songCatalogService.findById(seedSongId);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Anchor seed lookup failed for song "${seedSongId}": ${msg}`,
+      );
+      return null;
+    }
+    if (!song) return null;
+
+    const seed = this.toRecentSeed({ song }, 0);
+    if (!seed) return null;
+    seed.listeningSignalWeight = 3.0;
+    return seed;
   }
 
   private toRecentSeed(event: any, recencyRank: number, multiplier: number = 1): RecentSeed | null {
