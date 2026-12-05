@@ -18,8 +18,7 @@ interface RecentSeed {
   apiArtistName: string;
   normalizedTrackName: string;
   normalizedArtistName: string;
-  recencyRank: number;
-  listeningSignalWeight: number;
+  seedWeight: number;
 }
 
 interface ScoredCandidate {
@@ -47,7 +46,10 @@ export class RecommendationService {
   private readonly seedCacheTtlMs = 30 * 24 * 60 * 60 * 1000;
   private readonly seedCacheMaxEntries = 500;
   private readonly maxLimit = 50;
-  private readonly recentSeedLimit = 3;
+  private readonly recentSeedLimit = 4;
+  private readonly maxTasteSeeds = 2;
+  private readonly maxTracksPerArtist = 3;
+  private readonly minHistoryListenSeconds = 30;
   private readonly recentHistoryScanLimit = 40;
   private readonly perSeedFetchLimit = 25;
 
@@ -63,7 +65,10 @@ export class RecommendationService {
     seedSongId?: string,
   ): Promise<RecommendationTrack[]> {
     const safeLimit = this.normalizeLimit(limit);
-    const seeds = await this.getRecentSeeds(userId, seedSongId);
+    const { seeds, exclusionKeys } = await this.getRecentSeeds(
+      userId,
+      seedSongId,
+    );
 
     if (seeds.length === 0) {
       return [];
@@ -86,13 +91,10 @@ export class RecommendationService {
       },
     );
 
-    const recentKeys = new Set(
-      seeds.map((seed) => this.trackKey(seed.trackName, seed.artistName)),
-    );
+    const queue = this.buildQueue(seedResults, exclusionKeys);
+    const diverse = this.applyArtistLimit(queue);
 
-    const queue = this.buildQueue(seedResults, recentKeys);
-
-    return queue.slice(0, safeLimit);
+    return diverse.slice(0, safeLimit);
   }
 
   private async fetchSeedTracks(
@@ -186,7 +188,7 @@ export class RecommendationService {
   private async getRecentSeeds(
     userId: string,
     seedSongId?: string,
-  ): Promise<RecentSeed[]> {
+  ): Promise<{ seeds: RecentSeed[]; exclusionKeys: Set<string> }> {
     const seeds: RecentSeed[] = [];
     const seen = new Set<string>();
 
@@ -214,8 +216,11 @@ export class RecommendationService {
       0,
     );
 
+    let tasteCount = 0;
     for (const signal of tasteSignals) {
-      const seed = this.toRecentSeed(signal, seeds.length, 3); // 3x multiplier
+      if (tasteCount >= this.maxTasteSeeds) break;
+      if (seeds.length >= this.recentSeedLimit) break;
+      const seed = this.toRecentSeed(signal, 0.8);
       if (!seed) continue;
 
       const key = this.getTrackKey(
@@ -226,12 +231,18 @@ export class RecommendationService {
 
       seen.add(key);
       seeds.push(seed);
+      tasteCount += 1;
     }
 
     for (const event of history) {
       if (seeds.length >= this.recentSeedLimit) break;
+      if (!this.isQualifyingHistory(event)) continue;
 
-      const seed = this.toRecentSeed(event, seeds.length, 1); // 1x multiplier
+      const song = (event as { song?: { duration?: number | null } }).song;
+      const seedWeight =
+        0.5 *
+        this.getListeningSignalWeight(event, song ?? null);
+      const seed = this.toRecentSeed(event, seedWeight);
       if (!seed) continue;
 
       const key = this.getTrackKey(
@@ -244,7 +255,7 @@ export class RecommendationService {
       seeds.push(seed);
     }
 
-    return seeds;
+    return { seeds, exclusionKeys: this.buildExclusionKeys(seeds, history) };
   }
 
   private async getAnchorSeed(seedSongId?: string): Promise<RecentSeed | null> {
@@ -264,13 +275,44 @@ export class RecommendationService {
     }
     if (!song) return null;
 
-    const seed = this.toRecentSeed({ song }, 0);
-    if (!seed) return null;
-    seed.listeningSignalWeight = 3.0;
-    return seed;
+    return this.toRecentSeed({ song }, 1.0);
   }
 
-  private toRecentSeed(event: any, recencyRank: number, multiplier: number = 1): RecentSeed | null {
+  private isQualifyingHistory(event: {
+    durationListenedSeconds?: number | null;
+    song?: { duration?: number | null } | null;
+  }): boolean {
+    const listened = event.durationListenedSeconds ?? 0;
+    if (listened >= this.minHistoryListenSeconds) return true;
+    const duration = event.song?.duration ?? 0;
+    return duration > 0 && listened >= duration / 2;
+  }
+
+  private buildExclusionKeys(seeds: RecentSeed[], history: any[]): Set<string> {
+    const keys = new Set<string>();
+    for (const seed of seeds) {
+      keys.add(this.trackKey(seed.trackName, seed.artistName));
+    }
+    for (const event of history) {
+      const song = (event as { song?: any }).song as
+        | {
+            trackName?: string;
+            artists?: Array<{ name?: string }>;
+          }
+        | null
+        | undefined;
+      if (!song?.trackName || !song.artists?.length) continue;
+      const artistName = song.artists
+        .map((a) => a.name)
+        .filter(Boolean)
+        .join(', ');
+      if (!artistName) continue;
+      keys.add(this.trackKey(song.trackName, artistName));
+    }
+    return keys;
+  }
+
+  private toRecentSeed(event: any, seedWeight: number): RecentSeed | null {
     const song = event.song as {
       trackName?: string;
       duration?: number;
@@ -291,8 +333,7 @@ export class RecommendationService {
       apiArtistName: primaryArtist.name,
       normalizedTrackName,
       normalizedArtistName,
-      recencyRank,
-      listeningSignalWeight: this.getListeningSignalWeight(event, song) * multiplier,
+      seedWeight,
     };
   }
 
@@ -341,11 +382,7 @@ export class RecommendationService {
         const key = this.trackKey(track.title, track.artist);
         if (recentKeys.has(key)) return;
 
-        const score = this.scoreCandidate(
-          seed.recencyRank,
-          rank,
-          seed.listeningSignalWeight,
-        );
+        const score = this.scoreCandidate(rank, seed.seedWeight);
         const existing = candidates.get(key);
 
         if (existing) {
@@ -376,14 +413,27 @@ export class RecommendationService {
       }));
   }
 
-  private scoreCandidate(
-    seedRank: number,
-    resultRank: number,
-    listeningSignalWeight: number,
-  ): number {
-    const seedWeight = 1 / (seedRank + 1);
+  private scoreCandidate(resultRank: number, seedWeight: number): number {
     const resultWeight = 1 / Math.sqrt(resultRank + 1);
-    return seedWeight * resultWeight * listeningSignalWeight;
+    return seedWeight * resultWeight;
+  }
+
+  private applyArtistLimit(tracks: RecommendationTrack[]): RecommendationTrack[] {
+    const counts = new Map<string, number>();
+    const kept: RecommendationTrack[] = [];
+    const skipped: RecommendationTrack[] = [];
+    for (const track of tracks) {
+      const primary = splitArtists(track.artistName)[0] ?? '';
+      const key = normalizeString(primary);
+      const count = counts.get(key) ?? 0;
+      if (count < this.maxTracksPerArtist) {
+        counts.set(key, count + 1);
+        kept.push(track);
+      } else {
+        skipped.push(track);
+      }
+    }
+    return [...kept, ...skipped];
   }
 
   private trackKey(title: string, artist: string): string {
