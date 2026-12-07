@@ -379,7 +379,7 @@ export class PlaylistService {
       youtubeTitle: song.youtubeTitle ?? song.trackName,
       image: song.image ?? null,
       externalId: song.externalId ?? undefined,
-      lastfmId: song.lastfmId ?? undefined,
+      trackKey: song.trackKey ?? undefined,
     };
   }
 

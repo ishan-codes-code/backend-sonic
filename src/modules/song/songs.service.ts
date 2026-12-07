@@ -122,7 +122,7 @@ export class SongsService {
       youtubeTitle: song.youtubeTitle ?? song.trackName,
       image: song.image ?? null,
       externalId: song.externalId ?? undefined,
-      lastfmId: song.lastfmId ?? undefined,
+      trackKey: song.trackKey ?? undefined,
     };
   }
 
@@ -141,8 +141,8 @@ export class SongsService {
     if (!existing.externalId && dto.externalId) {
       updateData.externalId = dto.externalId;
     }
-    if (!existing.lastfmId && dto.lastfmId) {
-      updateData.lastfmId = dto.lastfmId;
+    if (!existing.trackKey && dto.trackKey) {
+      updateData.trackKey = dto.trackKey;
     }
 
     // 2. Sync Image if missing or mismatch
@@ -204,9 +204,9 @@ export class SongsService {
 
     // Path B: external ID dedup lookup
     const existingByExternalId =
-      await this.songCatalogService.findByExternalOrLastfmId(
+      await this.songCatalogService.findByExternalOrTrackKey(
         dto.externalId,
-        dto.lastfmId,
+        dto.trackKey,
       );
 
     if (existingByExternalId) {
@@ -264,7 +264,7 @@ export class SongsService {
         youtubeTitle: ytSong.youtubeTitle,
         image: dto.image ?? null,
         externalId: dto.externalId,
-        lastfmId: dto.lastfmId,
+        trackKey: dto.trackKey,
       },
     };
   }

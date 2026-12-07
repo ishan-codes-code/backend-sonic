@@ -25,7 +25,7 @@ function makeSong(): Song {
     albumName: null,
     image: null,
     externalId: null,
-    lastfmId: null,
+    trackKey: null,
     youtubeTitle: null,
     isVerified: false,
     createdAt: new Date('2024-01-01T00:00:00.000Z'),

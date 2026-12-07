@@ -183,6 +183,13 @@
       "when": 1778976609369,
       "tag": "0025_productive_morlocks",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796687154671,
+      "tag": "0026_rename_lastfm_id_to_track_key",
+      "breakpoints": true
     }
   ]
 }

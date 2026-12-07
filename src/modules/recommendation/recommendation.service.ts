@@ -31,7 +31,7 @@ export interface RecommendationTrack {
   artistName: string;
   image: string | null;
   duration: number | null;
-  lastfmId: string | null;
+  trackKey: string | null;
   score: number;
 }
 
@@ -398,7 +398,7 @@ export class RecommendationService {
             artistName: track.artist.trim(),
             image: track.image ?? null,
             duration: track.duration ?? null,
-            lastfmId: track.lastfmId ?? null,
+            trackKey: track.trackKey ?? null,
             score: Number(score.toFixed(4)),
           },
         });

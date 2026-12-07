@@ -37,7 +37,7 @@ function makeSong(overrides: any = {}) {
     youtubeTitle: 'Track - Artist',
     image: null,
     externalId: null,
-    lastfmId: null,
+    trackKey: null,
     artists: [{ id: 'a1', name: 'Artist' }],
     ...overrides,
   } as any;
@@ -46,7 +46,7 @@ function makeSong(overrides: any = {}) {
 function createService(overrides: any = {}) {
   const songCatalogService = {
     findById: jest.fn(),
-    findByExternalOrLastfmId: jest.fn().mockResolvedValue(null),
+    findByExternalOrTrackKey: jest.fn().mockResolvedValue(null),
     findByNormalizedTrackArtist: jest.fn().mockResolvedValue(null),
     findByYoutubeId: jest.fn().mockResolvedValue(null),
     updateSong: jest.fn(),
@@ -105,7 +105,7 @@ describe('SongsService.play storage check', () => {
 
   it('existing-song path starts a job when the storage file is missing', async () => {
     const { service, songCatalogService, songStreamService, songJobsService } = createService();
-    songCatalogService.findByExternalOrLastfmId.mockResolvedValue(makeSong());
+    songCatalogService.findByExternalOrTrackKey.mockResolvedValue(makeSong());
     songStreamService.songFileExists.mockResolvedValue(false);
 
     const res = await service.play({

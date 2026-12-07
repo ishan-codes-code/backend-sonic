@@ -22,7 +22,7 @@ export interface ProcessJobData {
   youtubeTitle: string;
   image?: string | null;
   externalId?: string;
-  lastfmId?: string;
+  trackKey?: string;
   normalizedTrackName: string;
   normalizedArtistName: string;
   /** Injected by the API — the worker POSTs a callback to this URL on job completion or failure. */
@@ -493,7 +493,7 @@ export class SongJobsService {
       youtubeTitle: song.youtubeTitle ?? song.trackName,
       image: song.image ?? null,
       externalId: song.externalId ?? undefined,
-      lastfmId: song.lastfmId ?? undefined,
+      trackKey: song.trackKey ?? undefined,
     };
   }
 

@@ -190,7 +190,7 @@ export class YtMusicService implements OnModuleInit {
           typeof video.duration?.seconds === 'number'
             ? video.duration.seconds
             : null,
-        lastfmId: buildLastFmTrackId(mappedTitle, mappedArtist),
+        trackKey: buildLastFmTrackId(mappedTitle, mappedArtist),
       });
     }
 
