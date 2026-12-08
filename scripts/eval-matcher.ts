@@ -6,7 +6,7 @@
  * Data API (no quota spent).
  *
  * Usage:
- *   npx ts-node -r tsconfig-paths/register scripts/eval-matcher.ts --limit 100 --out eval.csv
+ *   DATABASE_URL=<url> npx ts-node -r tsconfig-paths/register scripts/eval-matcher.ts --limit 100 --out eval.csv
  *
  * For each song (artists joined in position order), iTunes' top hit provides
  * the "expected" album + duration (as the app does); when iTunes returns
@@ -83,6 +83,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Hostname only — never user, password, or the full URL. */
+function databaseHost(databaseUrl: string): string {
+  try {
+    return new URL(databaseUrl).hostname || '(unknown)';
+  } catch {
+    return '(unparseable)';
+  }
+}
+
 async function fetchItunesExpected(
   track: string,
   artist: string,
@@ -119,11 +128,12 @@ async function fetchItunesExpected(
 async function main(): Promise<void> {
   const { limit, out } = parseArgs(process.argv.slice(2));
   const databaseUrl =
-    loadRuntimeConfig({ readOnly: true }).DATABASE_URL ??
-    process.env.DATABASE_URL;
+    process.env.DATABASE_URL ??
+    loadRuntimeConfig({ readOnly: true }).DATABASE_URL;
   if (!databaseUrl) {
     throw new Error('DATABASE_URL is missing (env or runtime config file)');
   }
+  console.log(`Database host: ${databaseHost(databaseUrl)}`);
 
   const db = drizzle(neon(databaseUrl), { schema });
   const songs = await db.query.songs.findMany({

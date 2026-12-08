@@ -4,7 +4,7 @@ import type { YtmSongCandidate } from '../../services/ytmusic.service';
 
 // ── Thresholds (exported so the eval can tune them) ───────────────────────────
 
-export const TITLE_MIN = 0.6;
+export const TITLE_MIN = 0.8;
 export const DURATION_REJECT_SEC = 15;
 export const MIN_ACCEPT_SCORE = 60;
 export const ARTIST_MATCH_MIN = 0.8;

@@ -164,6 +164,24 @@ describe('ytm-candidate-scorer', () => {
     expect(result.best?.videoId).toBe('BjL7AuPsmEk');
   });
 
+  it('rejects a partial title overlap below TITLE_MIN', () => {
+    const partial: YtmSongCandidate = {
+      videoId: 'ne_wbedofBc',
+      title: 'Sapno Me Tum Hi Ho',
+      artists: ['Arjit Singh'],
+      album: 'Sapno Me Tum Hi Ho',
+      durationSec: 157,
+      thumbnail: null,
+    };
+    const result = scoreCandidates(
+      { track: 'Tum Hi Ho', artists: ['Arijit Singh'] },
+      [partial],
+    );
+
+    expect(result.best).toBeNull();
+    expect(result.scored[0].rejectReason).toBe('title');
+  });
+
   it('(G) a karaoke version of the right title is rejected', () => {
     const karaoke: YtmSongCandidate = {
       videoId: 'karaoke1',
