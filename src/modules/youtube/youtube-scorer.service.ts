@@ -6,8 +6,12 @@ export class YoutubeScorerService {
   /**
    * Hard-reject videos that are definitively the wrong thing.
    * These patterns are so reliably wrong that no score can save them.
+   *
+   * When `requestedTitle` is given, the check is relative: a pattern that
+   * also matches the requested title does not reject (e.g. a requested
+   * "Live" version must not reject on bare "live").
    */
-  isHardRejected(title: string): boolean {
+  isHardRejected(title: string, requestedTitle?: string): boolean {
     const t = title.toLowerCase();
 
     const HARD_REJECT_PATTERNS: RegExp[] = [
@@ -72,7 +76,10 @@ export class YoutubeScorerService {
       /\bversion\b/,
     ];
 
-    return HARD_REJECT_PATTERNS.some((p) => p.test(t));
+    const requested = (requestedTitle ?? '').toLowerCase();
+    return HARD_REJECT_PATTERNS.some(
+      (p) => p.test(t) && !(requested && p.test(requested)),
+    );
   }
 
   scoreVideo(
@@ -87,15 +94,19 @@ export class YoutubeScorerService {
     let score = 0;
 
     // ── TIER 0: Track-title relevance ─────────────────────────────────────────
-    // Hard gate: if none of the significant words from the requested track name
-    // appear in the video title, it is the wrong song. Return immediately —
-    // no channel trust bonus (Vevo +15, Topic +30) should ever override this.
+    // Hard gate: unless at least 60% of the significant words from the
+    // requested track name appear in the video title, it is the wrong song.
+    // Return immediately — no channel trust bonus (Vevo +15, Topic +30)
+    // should ever override this.
     const significantTrackWords = normalizedTrack
       .split(/\s+/)
       .filter((w) => w.length > 2);
+    const mentionedTrackWords = significantTrackWords.filter((w) =>
+      title.includes(w),
+    );
     const titleMentionsTrack =
       significantTrackWords.length === 0 ||
-      significantTrackWords.some((w) => title.includes(w));
+      mentionedTrackWords.length / significantTrackWords.length >= 0.6;
     if (!titleMentionsTrack) return -50;
 
     // ── TIER 1: Topic channels ────────────────────────────────────────────────

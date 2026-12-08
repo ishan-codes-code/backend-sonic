@@ -305,6 +305,7 @@ export class SongProcessorService {
     this.logger.log(`Downloading audio for youtubeId=${youtubeId}`);
     const result = await this.songFilesService.downloadAudio(youtubeId, {
       signal,
+      expectedDuration: data.sourceDuration,
     });
 
     // An aborted job saves nothing: no DB write below may run after an abort.
@@ -329,6 +330,9 @@ export class SongProcessorService {
           image: data.image ?? null,
           externalId: data.externalId ?? null,
           trackKey: data.trackKey ?? null,
+          albumName: data.albumName ?? null,
+          sourceDuration: data.sourceDuration ?? null,
+          matchSource: data.matchSource ?? null,
           r2Key: result.r2Key,
           duration: result.duration,
         });

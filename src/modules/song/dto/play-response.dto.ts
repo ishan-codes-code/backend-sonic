@@ -97,5 +97,8 @@ export type ResolvedPlayableSong =
       image?: string | null;
       externalId?: string;
       trackKey?: string;
+      albumName?: string;
+      sourceDuration?: number;
+      matchSource?: 'ytm_hint' | 'ytm_search' | 'data_api' | 'user_correction';
     };
   };

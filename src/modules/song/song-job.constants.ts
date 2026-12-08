@@ -35,6 +35,7 @@ export const DOWNLOAD_FAILED_BLOCKED =
   'YouTube blocked this download. Please try again later.';
 export const DOWNLOAD_FAILED_TOO_LONG = 'This song is too long.';
 export const DOWNLOAD_FAILED_TOO_SHORT = 'This song is too short.';
+export const DOWNLOAD_FAILED_WRONG_AUDIO = "This video doesn't match the song.";
 export const DOWNLOAD_FAILED_STORAGE =
   'Storage failed. Please try again later.';
 export const DOWNLOAD_FAILED_GENERAL = 'Download failed. Please try again.';
@@ -45,6 +46,7 @@ export const DOWNLOAD_FAILURE_MESSAGES = [
   DOWNLOAD_FAILED_BLOCKED,
   DOWNLOAD_FAILED_TOO_LONG,
   DOWNLOAD_FAILED_TOO_SHORT,
+  DOWNLOAD_FAILED_WRONG_AUDIO,
   DOWNLOAD_FAILED_STORAGE,
   DOWNLOAD_FAILED_GENERAL,
 ] as const;
@@ -106,6 +108,9 @@ export function classifyDownloadError(error: unknown): DownloadFailureMessage {
   }
   if (includesAny(text, ['less than the minimum', 'too short'])) {
     return DOWNLOAD_FAILED_TOO_SHORT;
+  }
+  if (includesAny(text, ['does not match the expected'])) {
+    return DOWNLOAD_FAILED_WRONG_AUDIO;
   }
   if (
     includesAny(text, [

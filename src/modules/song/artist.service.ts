@@ -21,8 +21,9 @@ export class ArtistService {
    */
   async linkArtistsToSong(songId: string, names: string[]) {
     for (const [index, name] of names.entries()) {
-      const norm = normalizeString(name);
-      
+      const norm = normalizeString(name) || name.trim().toLowerCase();
+      if (!norm) continue;
+
       try {
         // 1. Get or Create Artist
         let artistId: string;

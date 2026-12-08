@@ -8,6 +8,10 @@ jest.mock('../../infrastructure/storage/local-storage', () => ({
   parseLocalR2Key: jest.fn(),
 }));
 
+jest.mock('youtubei.js', () => ({
+  Innertube: { create: jest.fn() },
+}));
+
 const streamServices: SongStreamService[] = [];
 afterEach(() => {
   while (streamServices.length) streamServices.pop()!.onModuleDestroy();
@@ -56,6 +60,7 @@ function createService(overrides: any = {}) {
     clearFailure: jest.fn(),
     createProcessJob: jest.fn().mockResolvedValue({ youtubeId: 'yt123' }),
     getBusyJobByNames: jest.fn().mockReturnValue(null),
+    getMismatchedIds: jest.fn().mockReturnValue(new Set()),
     ...overrides.songJobsService,
   } as any;
   const songStreamService = overrides.songStreamService ?? {
@@ -192,4 +197,105 @@ describe('SongsService.play local mode', () => {
     expect(r2Service.listAllKeys).not.toHaveBeenCalled();
     expect(r2Service.getSignedUrl).not.toHaveBeenCalled();
   });
+});
+
+describe('SongsService.play Path D matcher wiring', () => {
+  function pathDSetup() {
+    const ctx = createService();
+    ctx.youtubeResolverService.resolveFromTrackAndArtist.mockResolvedValue({
+      youtubeId: 'yt999',
+      youtubeTitle: 'Tum Hi Ho - Arijit Singh',
+      duration: 300,
+      albumName: 'YTM Album',
+      matchSource: 'ytm_search',
+    });
+    return ctx;
+  }
+
+  it('skips Path C when normalized keys are empty', async () => {
+    const { service, songCatalogService, songJobsService } = pathDSetup();
+
+    const res = await service.play({
+      trackName: '(...)',
+      artistName: '[...]',
+      trackKey: 'k',
+    } as any);
+
+    expect(res.type).toBe('job');
+    expect(
+      songCatalogService.findByNormalizedTrackArtist,
+    ).not.toHaveBeenCalled();
+    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes expectations plus mismatched ids and prefers dto metadata', async () => {
+    const { service, songJobsService, youtubeResolverService } = pathDSetup();
+    songJobsService.getMismatchedIds.mockReturnValue(new Set(['bad1']));
+
+    await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      duration: 262,
+      albumName: 'Aashiqui 2',
+    } as any);
+
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).toHaveBeenCalledWith('Tum Hi Ho', 'Arijit Singh', {
+      expectedDurationSec: 262,
+      albumName: 'Aashiqui 2',
+      excludeYoutubeIds: new Set(['bad1']),
+    });
+    expect(songJobsService.createProcessJob.mock.calls[0][0]).toMatchObject({
+      youtubeId: 'yt999',
+      albumName: 'Aashiqui 2',
+      sourceDuration: 262,
+      matchSource: 'ytm_search',
+    });
+  });
+
+  it('falls back to YTM album/duration when the dto lacks them', async () => {
+    const { service, songJobsService, youtubeResolverService } = pathDSetup();
+
+    await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+    } as any);
+
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).toHaveBeenCalledWith('Tum Hi Ho', 'Arijit Singh', {
+      expectedDurationSec: undefined,
+      albumName: undefined,
+      excludeYoutubeIds: new Set(),
+    });
+    expect(songJobsService.createProcessJob.mock.calls[0][0]).toMatchObject({
+      albumName: 'YTM Album',
+      sourceDuration: 300,
+      matchSource: 'ytm_search',
+    });
+  });
+
+  it.each([[NaN], [3], [99999]])(
+    'ignores garbage duration %p',
+    async (duration) => {
+      const { service, songJobsService, youtubeResolverService } = pathDSetup();
+
+      await service.play({
+        trackName: 'Tum Hi Ho',
+        artistName: 'Arijit Singh',
+        trackKey: 'k',
+        duration,
+      } as any);
+
+      const opts =
+        youtubeResolverService.resolveFromTrackAndArtist.mock.calls[0][2];
+      expect(opts.expectedDurationSec).toBeUndefined();
+      expect(
+        songJobsService.createProcessJob.mock.calls[0][0].sourceDuration,
+      ).toBe(300);
+    },
+  );
 });

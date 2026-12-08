@@ -282,8 +282,12 @@ export class SongFilesService implements OnModuleInit {
     this.ytDlpWrap = new YTDlpWrap(binaryPath);
   }
 
-  async downloadAudio(videoId: string, options?: { signal?: AbortSignal }) {
+  async downloadAudio(
+    videoId: string,
+    options?: { signal?: AbortSignal; expectedDuration?: number },
+  ) {
     const signal = options?.signal;
+    const expectedDuration = options?.expectedDuration;
     signal?.throwIfAborted();
 
     const url = `https://www.youtube.com/watch?v=${videoId}`;
@@ -346,6 +350,22 @@ export class SongFilesService implements OnModuleInit {
         );
       }
 
+      // 🛡️ Layer 5: the downloaded audio must match the expected song length.
+      // Throws before faststart/upload, so a mismatch stores no file.
+      if (
+        typeof expectedDuration === 'number' &&
+        Number.isFinite(expectedDuration) &&
+        expectedDuration > 0 &&
+        Math.abs(duration - expectedDuration) >
+          Math.max(15, expectedDuration * 0.08)
+      ) {
+        console.warn(
+          `[Layer 5] Audio duration mismatch for ${videoId}: got ${duration}s, expected ${expectedDuration}s. Rejecting...`,
+        );
+        throw new Error(
+          `The processed audio duration (${duration}s) does not match the expected song duration (${expectedDuration}s).`,
+        );
+      }
 
       // ✅ ADD THIS — move moov atom to front for instant seek
       await this.applyFaststart(finalPath, faststartPath, signal);

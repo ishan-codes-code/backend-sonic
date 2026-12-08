@@ -7,6 +7,7 @@ import {
   DOWNLOAD_FAILED_TOO_LONG,
   DOWNLOAD_FAILED_TOO_SHORT,
   DOWNLOAD_FAILED_UNAVAILABLE,
+  DOWNLOAD_FAILED_WRONG_AUDIO,
   DOWNLOAD_FAILURE_MESSAGES,
   JOB_TIMEOUT_MS,
   PENDING_JOB_EXPIRY_MS,
@@ -68,6 +69,24 @@ describe('classifyDownloadError', () => {
         ),
       ),
     ).toBe(DOWNLOAD_FAILED_TOO_SHORT);
+  });
+
+  it('maps a duration mismatch to the wrong-audio message', () => {
+    expect(
+      classifyDownloadError(
+        new Error(
+          'The processed audio duration (120s) does not match the expected song duration (200s).',
+        ),
+      ),
+    ).toBe(DOWNLOAD_FAILED_WRONG_AUDIO);
+    expect(
+      classifyDownloadError(
+        new HttpException(
+          'Failed to process audio: The processed audio duration (120s) does not match the expected song duration (200s).',
+          HttpStatus.INTERNAL_SERVER_ERROR,
+        ),
+      ),
+    ).toBe(DOWNLOAD_FAILED_WRONG_AUDIO);
   });
 
   it.each([
