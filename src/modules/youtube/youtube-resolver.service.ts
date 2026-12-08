@@ -9,10 +9,15 @@ import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
 import { normalizeString } from '../../shared/utils/string.utils';
+import { YtMusicService } from '../../services/ytmusic.service';
+import type { YtmSongCandidate } from '../../services/ytmusic.service';
 import { YoutubeScorerService } from './youtube-scorer.service';
+import { scoreCandidates, splitExpectedArtists } from './ytm-candidate-scorer';
+import type { YtmCandidateScore } from './ytm-candidate-scorer';
 import {
   YoutubeSearchResponse,
   ResolvedYoutubeSong,
+  ResolveFromTrackAndArtistOpts,
 } from './youtube.types';
 
 @Injectable()
@@ -30,6 +35,7 @@ export class YoutubeResolverService {
     private readonly httpService: HttpService,
     private readonly scorer: YoutubeScorerService,
     private readonly configService: ConfigService,
+    private readonly ytMusicService: YtMusicService,
   ) { }
 
   // ─── API Key Management ──────────────────────────────────────────────────────
@@ -76,6 +82,7 @@ export class YoutubeResolverService {
   async resolveFromTrackAndArtist(
     trackName: string,
     artistName: string,
+    opts?: ResolveFromTrackAndArtistOpts,
   ): Promise<ResolvedYoutubeSong> {
     const cacheKey = `${trackName}:${artistName}`.toLowerCase().trim();
 
@@ -86,7 +93,7 @@ export class YoutubeResolverService {
 
     const resolutionPromise = (async () => {
       try {
-        return await this.performResolution(trackName, artistName);
+        return await this.performResolution(trackName, artistName, opts);
       } finally {
         this.resolvingRequests.delete(cacheKey);
       }
@@ -101,9 +108,30 @@ export class YoutubeResolverService {
   private async performResolution(
     trackName: string,
     artistName: string,
+    opts?: ResolveFromTrackAndArtistOpts,
   ): Promise<ResolvedYoutubeSong> {
     const normalizedTrackName = normalizeString(trackName);
     const normalizedArtistName = normalizeString(artistName);
+    const excludeIds = opts?.excludeYoutubeIds ?? new Set<string>();
+
+    // ── Pass 1+2: YouTube Music search ──────────────────────────────────────────
+    const ytmResult = await this.resolveViaYtm(
+      trackName,
+      artistName,
+      normalizedTrackName,
+      normalizedArtistName,
+      opts,
+      excludeIds,
+    );
+    if (ytmResult) return ytmResult;
+
+    // ── Pass 3: YouTube Data API fallback (last resort) ─────────────────────────
+    if (!this.getApiKey()) {
+      throw new HttpException(
+        'No playable YouTube match found for this song',
+        HttpStatus.NOT_FOUND,
+      );
+    }
 
     try {
       return await this.fetchWithRetry(
@@ -111,6 +139,7 @@ export class YoutubeResolverService {
         artistName,
         normalizedTrackName,
         normalizedArtistName,
+        excludeIds,
       );
     } catch (error) {
       if (error instanceof HttpException) throw error;
@@ -130,11 +159,94 @@ export class YoutubeResolverService {
     }
   }
 
+  private async resolveViaYtm(
+    trackName: string,
+    artistName: string,
+    normalizedTrackName: string,
+    normalizedArtistName: string,
+    opts: ResolveFromTrackAndArtistOpts | undefined,
+    excludeIds: Set<string>,
+  ): Promise<ResolvedYoutubeSong | null> {
+    const artists = splitExpectedArtists(artistName);
+    const primaryArtist = artists[0] ?? artistName.trim();
+    const expected = {
+      track: trackName,
+      artists,
+      album: opts?.albumName,
+      durationSec: opts?.expectedDurationSec,
+    };
+
+    const queries = [`${trackName} ${primaryArtist}`.trim()];
+    const allArtists = artistName.trim();
+    if (
+      allArtists &&
+      allArtists.toLowerCase() !== primaryArtist.toLowerCase()
+    ) {
+      queries.push(`${trackName} ${allArtists}`.trim());
+    }
+
+    for (const query of queries) {
+      let candidates: YtmSongCandidate[];
+      try {
+        candidates = await this.ytMusicService.searchSongs(query);
+      } catch (error) {
+        this.logger.warn(
+          `YTM search failed for "${query}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
+
+      const { best, scored } = scoreCandidates(
+        expected,
+        candidates,
+        excludeIds,
+      );
+      this.logYtmCandidates(query, scored);
+      if (!best) continue;
+
+      const bestScore = scored.find(
+        (entry) => entry.candidate.videoId === best.videoId,
+      );
+      this.logger.log(
+        `YTM match for "${trackName} - ${artistName}": ${best.videoId} ` +
+          `(score ${bestScore?.score.toFixed(1) ?? '?'}, ytm_search)`,
+      );
+      return {
+        youtubeId: best.videoId,
+        youtubeTitle: best.title.trim(),
+        normalizedTrackName,
+        normalizedArtistName,
+        duration: best.durationSec ?? undefined,
+        albumName: best.album ?? undefined,
+        matchSource: 'ytm_search',
+      };
+    }
+
+    return null;
+  }
+
+  private logYtmCandidates(query: string, scored: YtmCandidateScore[]): void {
+    for (const entry of scored) {
+      const candidate = entry.candidate;
+      this.logger.debug(
+        `YTM candidate for "${query}" [rank ${entry.rank}] "${candidate.title}" — ` +
+          `${candidate.artists.join(', ')} | album=${candidate.album ?? '?'} ` +
+          `dur=${candidate.durationSec ?? '?'} id=${candidate.videoId} ` +
+          `score=${entry.score.toFixed(1)} ` +
+          `(title=${entry.titleScore.toFixed(1)} artist=${entry.artistScore.toFixed(1)} ` +
+          `album=${entry.albumScore.toFixed(1)} dur=${entry.durationScore} ` +
+          `rank=+${entry.rankBonus} pen=${entry.penalty})` +
+          (entry.accepted ? '' : ` REJECTED:${entry.rejectReason ?? 'score'}`),
+      );
+    }
+  }
+
   private async fetchWithRetry(
     trackName: string,
     artistName: string,
     normalizedTrackName: string,
     normalizedArtistName: string,
+    excludeIds: Set<string>,
   ): Promise<ResolvedYoutubeSong> {
     const currentKey = this.getApiKey();
 
@@ -168,6 +280,8 @@ export class YoutubeResolverService {
         normalizedTrackName,
         normalizedArtistName,
         false,
+        trackName,
+        excludeIds,
       );
       if (result1) return result1;
 
@@ -181,6 +295,8 @@ export class YoutubeResolverService {
         normalizedTrackName,
         normalizedArtistName,
         true,
+        trackName,
+        excludeIds,
       );
       return result2!;
     };
@@ -212,20 +328,28 @@ export class YoutubeResolverService {
     normalizedTrackName: string,
     normalizedArtistName: string,
     throwOnEmpty: boolean,
+    requestedTitle: string,
+    excludeIds: Set<string>,
   ): ResolvedYoutubeSong | null {
     const rawItems = (data.items ?? []).filter(
       (item) => item.id?.videoId && item.snippet?.title,
     );
 
-    // Filter out hard-rejected items
-    const items = rawItems.filter(
-      (item) => !this.scorer.isHardRejected(item.snippet!.title!),
+    // Filter out previously mismatched ids and hard-rejected items
+    const keptItems = rawItems.filter(
+      (item) => !excludeIds.has(item.id!.videoId!),
+    );
+    const items = keptItems.filter(
+      (item) =>
+        !this.scorer.isHardRejected(item.snippet!.title!, requestedTitle),
     );
 
-    const rejectedCount = rawItems.length - items.length;
-    if (rejectedCount > 0) {
+    const excludedCount = rawItems.length - keptItems.length;
+    const rejectedCount = keptItems.length - items.length;
+    if (excludedCount > 0 || rejectedCount > 0) {
       this.logger.debug(
-        `Hard-rejected ${rejectedCount}/${rawItems.length} video(s) for "${normalizedTrackName}"`,
+        `Filtered ${excludedCount} excluded + ${rejectedCount} hard-rejected ` +
+          `of ${rawItems.length} video(s) for "${normalizedTrackName}"`,
       );
     }
 
@@ -257,6 +381,17 @@ export class YoutubeResolverService {
         .join('\n'),
     );
 
+    // A best score below 0 means every candidate looks wrong: refuse to guess.
+    if (scored[0].score < 0) {
+      if (throwOnEmpty) {
+        throw new HttpException(
+          'No playable YouTube match found for this song',
+          HttpStatus.NOT_FOUND,
+        );
+      }
+      return null;
+    }
+
     const best = scored[0].item;
 
     if (!best.id?.videoId || !best.snippet?.title) {
@@ -269,11 +404,17 @@ export class YoutubeResolverService {
       return null;
     }
 
+    this.logger.log(
+      `Data API match for "${normalizedTrackName}": ${best.id.videoId} ` +
+        `(score ${scored[0].score}, data_api)`,
+    );
+
     return {
       youtubeId: best.id.videoId,
       youtubeTitle: best.snippet.title.trim(),
       normalizedTrackName,
       normalizedArtistName,
+      matchSource: 'data_api',
     };
   }
 }

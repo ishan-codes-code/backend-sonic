@@ -10,6 +10,7 @@ import { normalizeString } from '../../shared/utils/string.utils';
 import {
   DOWNLOAD_FAILED_GENERAL,
   DOWNLOAD_FAILED_TIMEOUT,
+  DOWNLOAD_FAILED_WRONG_AUDIO,
   PENDING_JOB_EXPIRY_MS,
   toSafeFailureMessage,
 } from './song-job.constants';
@@ -23,6 +24,9 @@ export interface ProcessJobData {
   image?: string | null;
   externalId?: string;
   trackKey?: string;
+  albumName?: string;
+  sourceDuration?: number;
+  matchSource?: 'ytm_hint' | 'ytm_search' | 'data_api' | 'user_correction';
   normalizedTrackName: string;
   normalizedArtistName: string;
   /** Injected by the API — the worker POSTs a callback to this URL on job completion or failure. */
@@ -162,6 +166,20 @@ export class SongJobsService {
       this.failedMessages.delete(youtubeId);
       this.busyJobs.delete(youtubeId);
     }
+  }
+
+  /**
+   * Ids whose download proved to be the wrong audio. The resolver excludes
+   * these so a retry picks a different video instead of the same mismatch.
+   */
+  getMismatchedIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const youtubeId of this.failedJobsById) {
+      if (this.failedMessages.get(youtubeId) === DOWNLOAD_FAILED_WRONG_AUDIO) {
+        ids.add(youtubeId);
+      }
+    }
+    return ids;
   }
 
   /**
@@ -494,6 +512,8 @@ export class SongJobsService {
       image: song.image ?? null,
       externalId: song.externalId ?? undefined,
       trackKey: song.trackKey ?? undefined,
+      albumName: song.albumName ?? undefined,
+      sourceDuration: song.sourceDuration ?? undefined,
     };
   }
 

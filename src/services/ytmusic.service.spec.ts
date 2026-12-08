@@ -401,4 +401,116 @@ describe('YtMusicService', () => {
       jest.useRealTimers();
     }
   });
+
+  describe('searchSongs', () => {
+    it('maps song items and drops non-songs or incomplete items', async () => {
+      const search = jest.fn().mockResolvedValue({
+        contents: [
+          {
+            contents: [
+              {
+                item_type: 'song',
+                id: 'vid1',
+                title: 'Tum Hi Ho',
+                artists: [{ name: 'Arijit Singh' }],
+                album: { name: 'Aashiqui 2' },
+                duration: { text: '4:22', seconds: 262 },
+                thumbnail: [{ url: 'https://img/1.png', width: 60 }],
+              },
+              {
+                item_type: 'album',
+                id: 'alb1',
+                title: 'Some Album',
+                artists: [{ name: 'X' }],
+              },
+              {
+                item_type: 'song',
+                id: 'vid2',
+                title: { text: 'Tu Hi Hai' },
+                artists: [{ name: 'A' }],
+                album: null,
+                duration: null,
+              },
+              { item_type: 'song', id: 'vid3', artists: [{ name: 'A' }] },
+              { item_type: 'song', id: 'vid4', title: 'No Artists' },
+              {
+                item_type: 'song',
+                title: 'No Id',
+                artists: [{ name: 'A' }],
+              },
+              null,
+              'junk',
+            ],
+          },
+        ],
+      });
+      mockCreate.mockResolvedValue({ music: { search } });
+
+      await expect(
+        service.searchSongs('Tum Hi Ho Arijit Singh', 10),
+      ).resolves.toEqual([
+        {
+          videoId: 'vid1',
+          title: 'Tum Hi Ho',
+          artists: ['Arijit Singh'],
+          album: 'Aashiqui 2',
+          durationSec: 262,
+          thumbnail: 'https://img/1.png',
+        },
+        {
+          videoId: 'vid2',
+          title: 'Tu Hi Hai',
+          artists: ['A'],
+          album: null,
+          durationSec: null,
+          thumbnail: null,
+        },
+      ]);
+      expect(search).toHaveBeenCalledWith('Tum Hi Ho Arijit Singh', {
+        type: 'song',
+      });
+    });
+
+    it('respects the limit and guards empty input', async () => {
+      const search = jest.fn().mockResolvedValue({
+        contents: [
+          {
+            contents: [
+              {
+                item_type: 'song',
+                id: 'v1',
+                title: 'One',
+                artists: [{ name: 'A' }],
+              },
+              {
+                item_type: 'song',
+                id: 'v2',
+                title: 'Two',
+                artists: [{ name: 'B' }],
+              },
+            ],
+          },
+        ],
+      });
+      mockCreate.mockResolvedValue({ music: { search } });
+
+      const results = await service.searchSongs('q', 1);
+
+      expect(results.map((candidate) => candidate.videoId)).toEqual(['v1']);
+      await expect(service.searchSongs('   ')).resolves.toEqual([]);
+      await expect(service.searchSongs('q', 0)).resolves.toEqual([]);
+    });
+
+    it('resets the session after a searchSongs failure', async () => {
+      const search = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('search down'))
+        .mockResolvedValue({ contents: [] });
+      mockCreate.mockResolvedValue({ music: { search } });
+
+      await expect(service.searchSongs('q')).rejects.toThrow('search down');
+      await expect(service.searchSongs('q')).resolves.toEqual([]);
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+    });
+  });
 });

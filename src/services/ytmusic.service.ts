@@ -41,6 +41,14 @@ function createYtMusicFetch(): typeof fetch {
   return customFetch as unknown as typeof fetch;
 }
 
+function looksLikeSearchItem(node: unknown): boolean {
+  return (
+    !!node &&
+    typeof node === 'object' &&
+    ('item_type' in node || 'video_id' in node)
+  );
+}
+
 function findFirstSongId(search: { contents?: unknown }): string | null {
   const shelves = search.contents;
   if (!Array.isArray(shelves)) return null;
@@ -94,6 +102,75 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+export interface YtmSongCandidate {
+  videoId: string;
+  title: string;
+  artists: string[];
+  album: string | null;
+  durationSec: number | null;
+  thumbnail: string | null;
+}
+
+interface YtmSearchItemShape {
+  item_type?: unknown;
+  id?: unknown;
+  title?: unknown;
+  artists?: unknown;
+  album?: unknown;
+  duration?: unknown;
+  thumbnail?: unknown;
+  thumbnails?: unknown;
+}
+
+function asText(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    const text = (value as { text?: unknown }).text;
+    if (typeof text === 'string') return text;
+  }
+  return null;
+}
+
+function mapSearchItem(item: unknown): YtmSongCandidate | null {
+  if (!item || typeof item !== 'object') return null;
+  const node = item as YtmSearchItemShape;
+  if (node.item_type !== 'song') return null;
+  if (typeof node.id !== 'string' || !node.id) return null;
+
+  const title = asText(node.title)?.trim();
+  const artists = (Array.isArray(node.artists) ? node.artists : [])
+    .map((entry) =>
+      typeof entry === 'string' ? entry : (entry as { name?: unknown })?.name,
+    )
+    .filter((name): name is string => typeof name === 'string' && !!name.trim())
+    .map((name) => name.trim());
+  if (!title || artists.length === 0) return null;
+
+  const albumRaw = node.album;
+  const album =
+    typeof albumRaw === 'string'
+      ? albumRaw.trim() || null
+      : asText(
+          (albumRaw as { name?: unknown } | null | undefined)?.name ?? null,
+        )?.trim() || null;
+
+  const durationRaw = node.duration as
+    | { seconds?: unknown; text?: unknown }
+    | null
+    | undefined;
+  const durationSec =
+    typeof durationRaw?.seconds === 'number' ? durationRaw.seconds : null;
+
+  return {
+    videoId: node.id,
+    title,
+    artists,
+    album,
+    durationSec,
+    thumbnail: pickBestThumbnail(node.thumbnail ?? node.thumbnails),
+  };
+}
+
 @Injectable()
 export class YtMusicService implements OnModuleInit {
   private readonly logger = new Logger(YtMusicService.name);
@@ -144,6 +221,51 @@ export class YtMusicService implements OnModuleInit {
       }
       throw error;
     }
+  }
+
+  async searchSongs(query: string, limit = 10): Promise<YtmSongCandidate[]> {
+    if (!query?.trim() || !Number.isFinite(limit) || limit <= 0) return [];
+    const sessionPromise = this.getInnertube();
+    try {
+      return await withTimeout(
+        this.fetchSearchSongs(sessionPromise, query, limit),
+        YTMUSIC_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (this.innertubePromise === sessionPromise) {
+        this.innertubePromise = null;
+      }
+      throw error;
+    }
+  }
+
+  private async fetchSearchSongs(
+    sessionPromise: Promise<Innertube>,
+    query: string,
+    limit: number,
+  ): Promise<YtmSongCandidate[]> {
+    const safeLimit = Math.floor(limit);
+    const yt = await sessionPromise;
+    const search = await yt.music.search(query, { type: 'song' });
+    const results: YtmSongCandidate[] = [];
+
+    const shelves = (search as { contents?: unknown }).contents;
+    if (!Array.isArray(shelves)) return [];
+    for (const shelf of shelves) {
+      const items = (shelf as { contents?: unknown })?.contents;
+      const nodes = Array.isArray(items)
+        ? items
+        : looksLikeSearchItem(shelf)
+          ? [shelf]
+          : [];
+      for (const node of nodes) {
+        if (results.length >= safeLimit) return results;
+        const candidate = mapSearchItem(node);
+        if (candidate) results.push(candidate);
+      }
+    }
+
+    return results;
   }
 
   private async fetchSimilarTracks(

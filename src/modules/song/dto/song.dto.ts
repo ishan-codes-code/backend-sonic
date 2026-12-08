@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Validate,
   ValidationArguments,
   ValidatorConstraint,
@@ -82,6 +83,13 @@ export class PlaySongDto {
   @IsNotEmpty()
   @IsString()
   image?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(300)
+  albumName?: string;
 
   @Validate(PlaySongPayloadShape)
   private readonly payloadShape?: never;

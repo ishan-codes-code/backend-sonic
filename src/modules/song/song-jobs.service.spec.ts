@@ -6,6 +6,7 @@ import {
   DOWNLOAD_FAILED_GENERAL,
   DOWNLOAD_FAILED_TIMEOUT,
   DOWNLOAD_FAILED_TOO_LONG,
+  DOWNLOAD_FAILED_WRONG_AUDIO,
   PENDING_JOB_EXPIRY_MS,
 } from './song-job.constants';
 import { SongJobsService } from './song-jobs.service';
@@ -487,5 +488,31 @@ describe('SongJobsService safe failure messages', () => {
       song: null,
       message: DOWNLOAD_FAILED_GENERAL,
     });
+  });
+});
+
+describe('SongJobsService.getMismatchedIds', () => {
+  it('returns only ids whose failure message is the wrong-audio message', async () => {
+    const { service } = createService();
+    (service as any).pendingJobs.set('bad1', { youtubeId: 'bad1' });
+    (service as any).pendingJobs.set('bad2', { youtubeId: 'bad2' });
+    service.handleWorkerCallback({
+      youtubeId: 'bad1',
+      status: 'failed',
+      error: DOWNLOAD_FAILED_WRONG_AUDIO,
+    } as any);
+    service.handleWorkerCallback({
+      youtubeId: 'bad2',
+      status: 'failed',
+      error: DOWNLOAD_FAILED_TOO_LONG,
+    } as any);
+
+    expect(service.getMismatchedIds()).toEqual(new Set(['bad1']));
+  });
+
+  it('returns an empty set when nothing mismatched', () => {
+    const { service } = createService();
+
+    expect(service.getMismatchedIds()).toEqual(new Set());
   });
 });

@@ -591,6 +591,85 @@ describe('SongFilesService abort and temp dirs', () => {
       await fsExtra.remove(fakeTmp).catch(() => {});
     }
   });
+
+  function runDownloadWithDuration(
+    videoId: string,
+    actualDuration: number,
+    expectedDuration?: number,
+  ) {
+    const { service, r2Service } = r2ModeService();
+    jest
+      .spyOn(service as any, 'execYtDlp')
+      .mockImplementation(async (args: string[]) => {
+        const tempBase = args[args.indexOf('-o') + 1] as string;
+        fsExtra.writeFileSync(`${tempBase}.m4a`, 'downloaded-bytes');
+      });
+    jest
+      .spyOn(service as any, 'extractDurationInSeconds')
+      .mockResolvedValue(actualDuration);
+    const applyFaststart = jest
+      .spyOn(service as any, 'applyFaststart')
+      .mockImplementation(async (_input: string, output: string) => {
+        fsExtra.writeFileSync(output, 'faststart-bytes');
+      });
+    return { service, r2Service, applyFaststart };
+  }
+
+  it('throws and stores nothing when the audio duration mismatches', async () => {
+    const videoId = 'durmismatch1';
+    const { service, r2Service, applyFaststart } = runDownloadWithDuration(
+      videoId,
+      120,
+      200,
+    );
+
+    await expect(
+      service.downloadAudio(videoId, { expectedDuration: 200 }),
+    ).rejects.toThrow(
+      'The processed audio duration (120s) does not match the expected song duration (200s).',
+    );
+    expect(applyFaststart).not.toHaveBeenCalled();
+    expect(r2Service.uploadFileBuffer).not.toHaveBeenCalled();
+    expect(jobEntriesFor(videoId)).toEqual([]);
+  });
+
+  it('accepts audio within tolerance of the expected duration', async () => {
+    const videoId = 'durmatch1';
+    const { service, r2Service } = runDownloadWithDuration(videoId, 120, 125);
+
+    const result = await service.downloadAudio(videoId, {
+      expectedDuration: 125,
+    });
+
+    expect(result).toEqual({
+      success: true,
+      r2Key: 'songs/x.m4a',
+      duration: 120,
+    });
+    expect(r2Service.uploadFileBuffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the mismatch check without a finite positive expected duration', async () => {
+    for (const [label, expectedDuration] of [
+      ['undefined', undefined],
+      ['NaN', NaN],
+      ['zero', 0],
+    ] as const) {
+      const videoId = `durskip-${label}`;
+      const { service, r2Service } = runDownloadWithDuration(
+        videoId,
+        120,
+        expectedDuration,
+      );
+
+      const result = await service.downloadAudio(videoId, { expectedDuration });
+
+      expect(result.success).toBe(true);
+      expect(r2Service.uploadFileBuffer).toHaveBeenCalledTimes(1);
+      expect(jobEntriesFor(videoId)).toEqual([]);
+      jest.restoreAllMocks();
+    }
+  });
 });
 
 describe('download temp parent validation', () => {

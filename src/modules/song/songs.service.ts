@@ -123,6 +123,8 @@ export class SongsService {
       image: song.image ?? null,
       externalId: song.externalId ?? undefined,
       trackKey: song.trackKey ?? undefined,
+      albumName: song.albumName ?? undefined,
+      sourceDuration: song.sourceDuration ?? undefined,
     };
   }
 
@@ -215,15 +217,19 @@ export class SongsService {
     }
 
 
-    // Path C: normalized dedup lookup
-    const existing = await this.songCatalogService.findByNormalizedTrackArtist(
-      normalizedTrackName,
-      normalizedPrimaryArtistName,
-    );
+    // Path C: normalized dedup lookup (skipped when either key is empty —
+    // an empty key would match unrelated rows).
+    if (normalizedTrackName && normalizedPrimaryArtistName) {
+      const existing =
+        await this.songCatalogService.findByNormalizedTrackArtist(
+          normalizedTrackName,
+          normalizedPrimaryArtistName,
+        );
 
-    if (existing) {
-      await this.syncSongMetadata(existing, dto, normalizedTrackName);
-      return { type: 'existing', song: existing };
+      if (existing) {
+        await this.syncSongMetadata(existing, dto, normalizedTrackName);
+        return { type: 'existing', song: existing };
+      }
     }
 
     // 🛡️ Shield: Check if we have the resolved YouTube metadata cached in a busy job (saves 100 quota units)
@@ -239,9 +245,15 @@ export class SongsService {
     }
 
     // Path D: resolve via YouTube, then insert stub record
+    const saneDuration = toSaneDuration(dto.duration);
     const ytSong = await this.youtubeResolverService.resolveFromTrackAndArtist(
       dto.trackName!,
       dto.artistName!,
+      {
+        expectedDurationSec: saneDuration,
+        albumName: dto.albumName,
+        excludeYoutubeIds: this.songJobsService.getMismatchedIds(),
+      },
     );
 
     // Dedup by youtubeId before inserting
@@ -265,7 +277,31 @@ export class SongsService {
         image: dto.image ?? null,
         externalId: dto.externalId,
         trackKey: dto.trackKey,
+        albumName: dto.albumName ?? ytSong.albumName ?? undefined,
+        sourceDuration: saneDuration ?? toWholeSeconds(ytSong.duration),
+        matchSource: ytSong.matchSource,
       },
     };
   }
+}
+
+/**
+ * The app currently sends bad durations; only a plausible song length is
+ * trusted as the expected duration for matching and safety checks.
+ * Always whole seconds: the value feeds the integer source_duration column.
+ */
+function toSaneDuration(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 30 &&
+    value <= 1200
+    ? Math.round(value)
+    : undefined;
+}
+
+/** Whole seconds or undefined; guards non-YTM/truncated duration sources. */
+function toWholeSeconds(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(value)
+    : undefined;
 }
