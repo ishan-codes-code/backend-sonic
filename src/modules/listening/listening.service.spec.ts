@@ -2,6 +2,7 @@ import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { ListeningService } from './listening.service';
+import { PlaySource } from './dto/listening.dto';
 
 describe('ListeningService', () => {
   it('updates a specific listening event without inserting a duplicate', async () => {
@@ -260,6 +261,88 @@ describe('ListeningService', () => {
     }
   });
 
+  describe('recordPlay playSource', () => {
+    it('stores playSource when inserting a fresh event', async () => {
+      const insertedEvent = {
+        id: 'event-9',
+        userId: 'user-1',
+        songId: 'song-1',
+        durationListenedSeconds: 10,
+        completed: false,
+        playSource: 'radio',
+      };
+      const db = createDbMock({ insertedEvents: [insertedEvent] });
+      const service = new ListeningService(db as any);
+
+      await expect(
+        service.recordPlay('user-1', {
+          songId: 'song-1',
+          durationListenedSeconds: 10,
+          playSource: PlaySource.RADIO,
+        }),
+      ).resolves.toEqual(insertedEvent);
+
+      expect(db.insert).toHaveBeenCalledTimes(1);
+      expect(db.mocks.insertValues).toHaveBeenCalledTimes(1);
+      expect(db.mocks.insertValues.mock.calls[0][0]).toMatchObject({
+        playSource: 'radio',
+      });
+    });
+
+    it('does not change playSource on replay-coalesce', async () => {
+      const lastEvent = {
+        id: 'event-1',
+        userId: 'user-1',
+        songId: 'song-1',
+        durationListenedSeconds: 100,
+        completed: false,
+        playSource: 'playlist',
+      };
+      const db = createDbMock({
+        updatedEvents: [{ ...lastEvent }],
+        lastEvent,
+      });
+      const service = new ListeningService(db as any);
+
+      await service.recordPlay('user-1', {
+        songId: 'song-1',
+        durationListenedSeconds: 50,
+        playSource: PlaySource.RADIO,
+      });
+
+      expect(db.update).toHaveBeenCalledTimes(1);
+      expect(db.insert).not.toHaveBeenCalled();
+      expect(db.mocks.updateSet.mock.calls[0][0]).not.toHaveProperty(
+        'playSource',
+      );
+    });
+
+    it('does not change playSource on the dto.id update path', async () => {
+      const updatedEvent = {
+        id: 'event-1',
+        userId: 'user-1',
+        songId: 'song-1',
+        durationListenedSeconds: 214,
+        completed: true,
+        playSource: 'search',
+      };
+      const db = createDbMock({ updatedEvents: [updatedEvent] });
+      const service = new ListeningService(db as any);
+
+      await service.recordPlay('user-1', {
+        id: 'event-1',
+        completed: true,
+        playSource: PlaySource.QUEUE,
+      });
+
+      expect(db.update).toHaveBeenCalledTimes(1);
+      expect(db.insert).not.toHaveBeenCalled();
+      expect(db.mocks.updateSet.mock.calls[0][0]).not.toHaveProperty(
+        'playSource',
+      );
+    });
+  });
+
   it('syncProgress never logs a message starting with "Failed query"', async () => {
     const warnSpy = jest
       .spyOn(Logger.prototype, 'warn')
@@ -327,6 +410,6 @@ function createDbMock({
     },
     update: jest.fn().mockReturnValue({ set: updateSet }),
     insert: jest.fn().mockReturnValue({ values: insertValues }),
-    mocks: { updateSet, updateWhere, updateReturning },
+    mocks: { updateSet, updateWhere, updateReturning, insertValues },
   };
 }

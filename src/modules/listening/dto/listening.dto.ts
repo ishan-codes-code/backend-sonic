@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  IsEnum,
   IsInt,
   IsNumber,
   IsOptional,
@@ -9,6 +10,14 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+
+export enum PlaySource {
+  SEARCH = 'search',
+  PLAYLIST = 'playlist',
+  RADIO = 'radio',
+  QUEUE = 'queue',
+  HISTORY = 'history',
+}
 
 export class RecordPlayDto {
   @IsUUID()
@@ -28,6 +37,9 @@ export class RecordPlayDto {
   @IsOptional()
   completed?: boolean;
 
+  @IsEnum(PlaySource)
+  @IsOptional()
+  playSource?: PlaySource;
 }
 
 export class GetHistoryQueryDto {

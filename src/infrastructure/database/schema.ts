@@ -62,15 +62,24 @@ export const songs = pgTable('songs', {
   // 🧪 NORMALIZATION (CRITICAL)
   normalizedTrackName: text('normalized_track_name').notNull(),
 
-  // 🛡️ INTERNAL / ADMIN FLAG
-  // Used for internal moderation, QA, or admin workflows only (not for public logic)
-  isVerified: boolean('is_verified').default(false).notNull(),
-
   // 🧾 DEBUG / FALLBACK
   youtubeTitle: text('youtube_title'),
 
+  sourceDuration: integer('source_duration'),
+  matchSource: text('match_source', {
+    enum: ['ytm_hint', 'ytm_search', 'data_api', 'user_correction'],
+  }),
+
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+  updatedAt: timestamp('updated_at')
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+}, (table) => [
+  index('songs_external_id_idx').on(table.externalId),
+  index('songs_track_key_idx').on(table.trackKey),
+  index('songs_normalized_track_name_idx').on(table.normalizedTrackName),
+]);
 
 export const playlist = pgTable(
   'playlist',
@@ -160,6 +169,9 @@ export const listeningEvents = pgTable(
     playedAt: timestamp('played_at').defaultNow().notNull(),
     durationListenedSeconds: integer('duration_listened_seconds').default(0),
     completed: boolean('completed').default(false),
+    playSource: text('play_source', {
+      enum: ['search', 'playlist', 'radio', 'queue', 'history'],
+    }),
   },
   (table) => [
     // Composite index for fast history retrieval: SELECT ... WHERE user_id = ? ORDER BY played_at DESC

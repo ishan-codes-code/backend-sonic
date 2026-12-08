@@ -89,6 +89,7 @@ export class ListeningService {
           songId: dto.songId,
           durationListenedSeconds: dto.durationListenedSeconds ?? 0,
           completed: dto.completed ?? false,
+          playSource: dto.playSource ?? null,
         })
         .returning();
 
