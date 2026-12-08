@@ -27,8 +27,10 @@ function makeSong(): Song {
     externalId: null,
     trackKey: null,
     youtubeTitle: null,
-    isVerified: false,
+    sourceDuration: null,
+    matchSource: null,
     createdAt: new Date('2024-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2024-01-01T00:00:00.000Z'),
     artists: [],
   };
 }
