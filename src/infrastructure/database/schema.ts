@@ -53,7 +53,7 @@ export const songs = pgTable('songs', {
 
   image: text('image'),
   // optional cache
-  lastfmId: text('lastfm_id'),
+  trackKey: text('track_key'),
 
   // 🌐 EXTERNAL MAPPING (OPTIONAL)
   // Used to map this record to external systems (e.g., MusicBrainz, iTunes, etc.)

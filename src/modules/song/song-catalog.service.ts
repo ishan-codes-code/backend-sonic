@@ -34,22 +34,22 @@ export class SongCatalogService {
     };
   }
 
-  async findByExternalOrLastfmId(
+  async findByExternalOrTrackKey(
     externalId?: string,
-    lastfmId?: string,
+    trackKey?: string,
   ): Promise<Song | null> {
-    if (!externalId && !lastfmId) return null;
+    if (!externalId && !trackKey) return null;
 
     const result = await this.db.query.songs.findFirst({
       where:
-        externalId && lastfmId
+        externalId && trackKey
           ? or(
               eq(schema.songs.externalId, externalId),
-              eq(schema.songs.lastfmId, lastfmId),
+              eq(schema.songs.trackKey, trackKey),
             )
           : externalId
             ? eq(schema.songs.externalId, externalId)
-            : eq(schema.songs.lastfmId, lastfmId!),
+            : eq(schema.songs.trackKey, trackKey!),
       with: {
         artists: {
           with: {

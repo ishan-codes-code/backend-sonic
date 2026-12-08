@@ -70,7 +70,7 @@ export interface LastFmTrackMetadata {
   artist: string;
   image: string | null;
   duration?: number | null;
-  lastfmId?: string | null;
+  trackKey?: string | null;
 }
 
 export function pickLastFmBestArtworkUrl(
@@ -179,7 +179,7 @@ export class LastFmService {
         artist,
         image: pickLastFmBestArtworkUrl(track.image),
         duration: typeof track.duration === 'number' ? track.duration : null,
-        lastfmId: buildLastFmTrackId(title, artist),
+        trackKey: buildLastFmTrackId(title, artist),
       };
     });
   }
@@ -295,7 +295,7 @@ export class LastFmService {
           artist,
           image: pickLastFmBestArtworkUrl(track.image),
           duration: track.duration ? parseInt(track.duration, 10) : null,
-          lastfmId: buildLastFmTrackId(title, artist),
+          trackKey: buildLastFmTrackId(title, artist),
         };
       });
     } catch (error: unknown) {

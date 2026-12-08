@@ -70,7 +70,7 @@ const JOB = {
   youtubeTitle: 'Artist - Track',
   image: null,
   externalId: undefined,
-  lastfmId: undefined,
+  trackKey: undefined,
 };
 
 function pgError(code: string, message: string): Error {

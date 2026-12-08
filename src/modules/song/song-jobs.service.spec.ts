@@ -43,7 +43,7 @@ function makeSong(overrides: any = {}) {
     youtubeTitle: 'Track - Artist',
     image: null,
     externalId: null,
-    lastfmId: null,
+    trackKey: null,
     artists: [{ id: 'a1', name: 'Artist' }],
     ...overrides,
   } as any;

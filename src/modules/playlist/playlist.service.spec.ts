@@ -20,7 +20,7 @@ function makeDbSong(youtubeId: string, r2Key: string, overrides: any = {}) {
     duration: 180,
     image: null,
     externalId: null,
-    lastfmId: null,
+    trackKey: null,
     createdAt: new Date('2024-01-01'),
     artists: [{ artist: { id: `a-${youtubeId}`, name: 'Artist' } }],
     ...overrides,

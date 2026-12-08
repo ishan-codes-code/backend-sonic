@@ -52,14 +52,14 @@ describe('RecommendationService', () => {
           artist: 'Shared Artist',
           image: 'https://img/shared.png',
           duration: 180,
-          lastfmId: 'shared track-shared artist',
+          trackKey: 'shared track-shared artist',
         },
         {
           title: 'Seed Two',
           artist: 'Artist Two',
           image: null,
           duration: null,
-          lastfmId: 'seed two-artist two',
+          trackKey: 'seed two-artist two',
         },
       ])
       .mockResolvedValueOnce([
@@ -68,14 +68,14 @@ describe('RecommendationService', () => {
           artist: ' Shared Artist',
           image: null,
           duration: 181,
-          lastfmId: 'shared track-shared artist',
+          trackKey: 'shared track-shared artist',
         },
         {
           title: 'Fresh Track',
           artist: 'Fresh Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -87,7 +87,7 @@ describe('RecommendationService', () => {
         artistName: 'Shared Artist',
         image: 'https://img/shared.png',
         duration: 180,
-        lastfmId: 'shared track-shared artist',
+        trackKey: 'shared track-shared artist',
         score: 0.675,
       },
       {
@@ -95,7 +95,7 @@ describe('RecommendationService', () => {
         artistName: 'Fresh Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.3536,
       },
     ]);
@@ -112,14 +112,14 @@ describe('RecommendationService', () => {
         artist: 'Artist One',
         image: null,
         duration: null,
-        lastfmId: 'track one-artist one',
+        trackKey: 'track one-artist one',
       },
       {
         title: 'Track Two',
         artist: 'Artist Two',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -133,7 +133,7 @@ describe('RecommendationService', () => {
         artistName: 'Artist One',
         image: null,
         duration: null,
-        lastfmId: 'track one-artist one',
+        trackKey: 'track one-artist one',
         score: 0.5,
       },
     ]);
@@ -152,7 +152,7 @@ describe('RecommendationService', () => {
         artist: 'Artist One',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -179,7 +179,7 @@ describe('RecommendationService', () => {
           artist: 'Cache Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -226,7 +226,7 @@ describe('RecommendationService', () => {
                   artist: 'Shared Artist',
                   image: null,
                   duration: null,
-                  lastfmId: null,
+                  trackKey: null,
                 },
               ]),
             10,
@@ -263,7 +263,7 @@ describe('RecommendationService', () => {
                     artist: 'Logged Artist',
                     image: null,
                     duration: null,
-                    lastfmId: null,
+                    trackKey: null,
                   },
                 ]),
               10,
@@ -323,7 +323,7 @@ describe('RecommendationService', () => {
             artist: 'Concurrent Artist',
             image: null,
             duration: null,
-            lastfmId: null,
+            trackKey: null,
           },
         ];
       },
@@ -348,7 +348,7 @@ describe('RecommendationService', () => {
           artist: 'Recovered Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -366,7 +366,7 @@ describe('RecommendationService', () => {
         artistName: 'Recovered Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -387,7 +387,7 @@ describe('RecommendationService', () => {
             artist: 'Healthy Artist',
             image: null,
             duration: null,
-            lastfmId: null,
+            trackKey: null,
           },
         ];
       },
@@ -401,7 +401,7 @@ describe('RecommendationService', () => {
         artistName: 'Healthy Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -424,14 +424,14 @@ describe('RecommendationService', () => {
               artist: 'Seed Artist, Someone Else',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
             {
               title: 'Hit Song',
               artist: 'Star Artist, Guest Artist',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
           ];
         }
@@ -441,7 +441,7 @@ describe('RecommendationService', () => {
             artist: 'Star Artist',
             image: null,
             duration: null,
-            lastfmId: null,
+            trackKey: null,
           },
         ];
       },
@@ -455,7 +455,7 @@ describe('RecommendationService', () => {
         artistName: 'Star Artist, Guest Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5286,
       },
     ]);
@@ -471,28 +471,28 @@ describe('RecommendationService', () => {
         artist: 'Some Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
       {
         title: 'Some Title',
         artist: '',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
       {
         title: '!!!',
         artist: '???',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
       {
         title: 'Kept Track',
         artist: 'Kept Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -504,7 +504,7 @@ describe('RecommendationService', () => {
         artistName: 'Kept Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.25,
       },
     ]);
@@ -532,7 +532,7 @@ describe('RecommendationService', () => {
           artist: 'Manual Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ])
       .mockResolvedValueOnce([
@@ -541,7 +541,7 @@ describe('RecommendationService', () => {
           artist: 'Auto Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -553,7 +553,7 @@ describe('RecommendationService', () => {
         artistName: 'Manual Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
       {
@@ -561,7 +561,7 @@ describe('RecommendationService', () => {
         artistName: 'Auto Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -592,7 +592,7 @@ describe('RecommendationService', () => {
           artist: 'Auto Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ])
       .mockResolvedValueOnce([
@@ -601,7 +601,7 @@ describe('RecommendationService', () => {
           artist: 'Manual Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -613,7 +613,7 @@ describe('RecommendationService', () => {
         artistName: 'Auto Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
       {
@@ -621,7 +621,7 @@ describe('RecommendationService', () => {
         artistName: 'Manual Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -657,7 +657,7 @@ describe('RecommendationService', () => {
           artist: 'Strong Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ])
       .mockResolvedValueOnce([
@@ -666,7 +666,7 @@ describe('RecommendationService', () => {
           artist: 'Normal Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -678,7 +678,7 @@ describe('RecommendationService', () => {
         artistName: 'Strong Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.7,
       },
       {
@@ -686,7 +686,7 @@ describe('RecommendationService', () => {
         artistName: 'Normal Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -709,14 +709,14 @@ describe('RecommendationService', () => {
               artist: 'Similar Artist',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
             {
               title: 'Anchor Song',
               artist: 'Anchor Artist',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
           ];
         }
@@ -726,7 +726,7 @@ describe('RecommendationService', () => {
             artist: 'History Similar Artist',
             image: null,
             duration: null,
-            lastfmId: null,
+            trackKey: null,
           },
         ];
       },
@@ -740,7 +740,7 @@ describe('RecommendationService', () => {
         artistName: 'Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 1,
       },
       {
@@ -748,7 +748,7 @@ describe('RecommendationService', () => {
         artistName: 'History Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -773,7 +773,7 @@ describe('RecommendationService', () => {
         artist: 'Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -785,7 +785,7 @@ describe('RecommendationService', () => {
         artistName: 'Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 1,
       },
     ]);
@@ -809,7 +809,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -860,7 +860,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -909,7 +909,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -945,7 +945,7 @@ describe('RecommendationService', () => {
         artist: 'Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -957,7 +957,7 @@ describe('RecommendationService', () => {
         artistName: 'Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -984,7 +984,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -996,7 +996,7 @@ describe('RecommendationService', () => {
           artistName: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
           score: 0.5,
         },
       ]);
@@ -1039,7 +1039,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ]);
 
@@ -1085,7 +1085,7 @@ describe('RecommendationService', () => {
         artist: 'Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -1114,7 +1114,7 @@ describe('RecommendationService', () => {
           artistName: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
           score: 0.5,
         },
       ]);
@@ -1142,7 +1142,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1188,7 +1188,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1221,7 +1221,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1254,7 +1254,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1298,7 +1298,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1338,7 +1338,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1370,7 +1370,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1414,7 +1414,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1471,7 +1471,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1528,7 +1528,7 @@ describe('RecommendationService', () => {
           artist: 'Similar Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1575,7 +1575,7 @@ describe('RecommendationService', () => {
           artist: `${title} Artist`,
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ],
     );
@@ -1588,7 +1588,7 @@ describe('RecommendationService', () => {
         artistName: 'Anchor Song Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 1,
       },
       {
@@ -1596,7 +1596,7 @@ describe('RecommendationService', () => {
         artistName: 'Taste Song Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.8,
       },
       {
@@ -1604,7 +1604,7 @@ describe('RecommendationService', () => {
         artistName: 'History Song Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5,
       },
     ]);
@@ -1623,7 +1623,7 @@ describe('RecommendationService', () => {
         artist: 'Low Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -1635,7 +1635,7 @@ describe('RecommendationService', () => {
         artistName: 'Low Similar Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.4,
       },
     ]);
@@ -1647,9 +1647,9 @@ describe('RecommendationService', () => {
     );
     listeningService.getUserHistory.mockResolvedValue([]);
     ytMusicService.getSimilarTracks.mockResolvedValue([
-      { title: 'First', artist: 'First Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Second', artist: 'Second Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Third', artist: 'Third Artist', image: null, duration: null, lastfmId: null },
+      { title: 'First', artist: 'First Artist', image: null, duration: null, trackKey: null },
+      { title: 'Second', artist: 'Second Artist', image: null, duration: null, trackKey: null },
+      { title: 'Third', artist: 'Third Artist', image: null, duration: null, trackKey: null },
     ]);
 
     await expect(
@@ -1660,7 +1660,7 @@ describe('RecommendationService', () => {
         artistName: 'First Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 1,
       },
       {
@@ -1668,7 +1668,7 @@ describe('RecommendationService', () => {
         artistName: 'Second Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.7071,
       },
       {
@@ -1676,7 +1676,7 @@ describe('RecommendationService', () => {
         artistName: 'Third Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.5774,
       },
     ]);
@@ -1697,7 +1697,7 @@ describe('RecommendationService', () => {
             artist: 'Shared Artist',
             image: null,
             duration: null,
-            lastfmId: null,
+            trackKey: null,
           },
         ];
       }
@@ -1707,14 +1707,14 @@ describe('RecommendationService', () => {
           artist: 'Shared Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
         {
           title: 'History Only',
           artist: 'History Only Artist',
           image: null,
           duration: null,
-          lastfmId: null,
+          trackKey: null,
         },
       ];
     });
@@ -1727,7 +1727,7 @@ describe('RecommendationService', () => {
         artistName: 'Shared Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 1.175,
       },
       {
@@ -1735,7 +1735,7 @@ describe('RecommendationService', () => {
         artistName: 'History Only Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
         score: 0.3536,
       },
     ]);
@@ -1762,21 +1762,21 @@ describe('RecommendationService', () => {
               artist: 'Artist Five',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
             {
               title: 'Short Song',
               artist: 'Short Artist',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
             {
               title: 'Fresh Track',
               artist: 'Fresh Artist',
               image: null,
               duration: null,
-              lastfmId: null,
+              trackKey: null,
             },
           ];
         }
@@ -1786,7 +1786,7 @@ describe('RecommendationService', () => {
             artist: `${title} Artist`,
             image: null,
             duration: null,
-            lastfmId: null,
+            trackKey: null,
           },
         ];
       },
@@ -1821,14 +1821,14 @@ describe('RecommendationService', () => {
         artist: 'Feat Artist, Someone Else',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
       {
         title: 'Fresh Track',
         artist: 'Fresh Artist',
         image: null,
         duration: null,
-        lastfmId: null,
+        trackKey: null,
       },
     ]);
 
@@ -1842,11 +1842,11 @@ describe('RecommendationService', () => {
       historyEvent('seed-1', 'Seed One', 'Artist One'),
     ] as any);
     ytMusicService.getSimilarTracks.mockResolvedValue([
-      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Other One', artist: 'Other Artist', image: null, duration: null, lastfmId: null },
+      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Other One', artist: 'Other Artist', image: null, duration: null, trackKey: null },
     ]);
 
     const results = await service.getRecommendationsForUser('user-1', 10);
@@ -1868,11 +1868,11 @@ describe('RecommendationService', () => {
       historyEvent('seed-1', 'Seed One', 'Artist One'),
     ] as any);
     ytMusicService.getSimilarTracks.mockResolvedValue([
-      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Two', artist: 'Same Artist, Guest', image: null, duration: null, lastfmId: null },
-      { title: 'Same Three', artist: 'Same Artist & Other', image: null, duration: null, lastfmId: null },
-      { title: 'Same Four', artist: 'same artist', image: null, duration: null, lastfmId: null },
-      { title: 'Other One', artist: 'Other Artist', image: null, duration: null, lastfmId: null },
+      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Two', artist: 'Same Artist, Guest', image: null, duration: null, trackKey: null },
+      { title: 'Same Three', artist: 'Same Artist & Other', image: null, duration: null, trackKey: null },
+      { title: 'Same Four', artist: 'same artist', image: null, duration: null, trackKey: null },
+      { title: 'Other One', artist: 'Other Artist', image: null, duration: null, trackKey: null },
     ]);
 
     const results = await service.getRecommendationsForUser('user-1', 10);
@@ -1891,11 +1891,11 @@ describe('RecommendationService', () => {
       historyEvent('seed-1', 'Seed One', 'Artist One'),
     ] as any);
     ytMusicService.getSimilarTracks.mockResolvedValue([
-      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Five', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
+      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Five', artist: 'Same Artist', image: null, duration: null, trackKey: null },
     ]);
 
     const results = await service.getRecommendationsForUser('user-1', 5);
@@ -1915,12 +1915,12 @@ describe('RecommendationService', () => {
       historyEvent('seed-1', 'Seed One', 'Artist One'),
     ] as any);
     ytMusicService.getSimilarTracks.mockResolvedValue([
-      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Other One', artist: 'Other Artist', image: null, duration: null, lastfmId: null },
-      { title: 'Other Two', artist: 'Other Artist', image: null, duration: null, lastfmId: null },
+      { title: 'Same One', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+      { title: 'Other One', artist: 'Other Artist', image: null, duration: null, trackKey: null },
+      { title: 'Other Two', artist: 'Other Artist', image: null, duration: null, trackKey: null },
     ]);
 
     const results = await service.getRecommendationsForUser('user-1', 4);

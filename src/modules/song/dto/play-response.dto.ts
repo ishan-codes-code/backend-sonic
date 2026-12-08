@@ -20,7 +20,7 @@ export interface SongDto {
   duration: number;
   image: string | null;
   externalId: string | null;
-  lastfmId: string | null;
+  trackKey: string | null;
   youtubeId: string;
   artists: ArtistDto[];
   createdAt: Date;
@@ -59,7 +59,7 @@ export function toSongDto(song: Song, apiBaseUrl?: string): SongDto {
     duration: song.duration,
     image: song.image ?? null,
     externalId: song.externalId ?? null,
-    lastfmId: song.lastfmId ?? null,
+    trackKey: song.trackKey ?? null,
     youtubeId: song.youtubeId,
     artists: (song.artists ?? []).map((a) => ({ id: a.id, name: a.name })),
     createdAt: song.createdAt,
@@ -96,6 +96,6 @@ export type ResolvedPlayableSong =
       duration?: number;
       image?: string | null;
       externalId?: string;
-      lastfmId?: string;
+      trackKey?: string;
     };
   };

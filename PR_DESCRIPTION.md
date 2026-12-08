@@ -51,7 +51,7 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 - **`users`**: Profile management with `favoritesPlaylistId` to link user to their system favorites.
 - **`sessions`**: Durable session tracking linked to refresh token hashes.
 - **`songs`**: Unified global catalog.
-  - Key fields: `youtubeId` (unique), `r2Key`, `normalizedTitle`, `normalizedArtist`, `lastfmId`.
+  - Key fields: `youtubeId` (unique), `r2Key`, `normalizedTitle`, `normalizedArtist`, `trackKey`.
 - **`playlist`**: User-owned song collections.
   - Supports `isSystem` (for Favorites, etc.), `isPublic`, and `thumbnailUrl` (string array of covers).
 - **`playlist_songs`**: Junction table with a mandatory `position` field for sequencing.

@@ -328,7 +328,7 @@ export class SongProcessorService {
           youtubeTitle: data.youtubeTitle,
           image: data.image ?? null,
           externalId: data.externalId ?? null,
-          lastfmId: data.lastfmId ?? null,
+          trackKey: data.trackKey ?? null,
           r2Key: result.r2Key,
           duration: result.duration,
         });

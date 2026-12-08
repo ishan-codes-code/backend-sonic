@@ -20,7 +20,7 @@ class PlaySongPayloadShape implements ValidatorConstraintInterface {
       dto.trackName,
       dto.artistName,
       dto.externalId,
-      dto.lastfmId,
+      dto.trackKey,
       dto.duration,
       dto.image,
     ];
@@ -33,12 +33,12 @@ class PlaySongPayloadShape implements ValidatorConstraintInterface {
     return (
       hasValue(dto.trackName) &&
       hasValue(dto.artistName) &&
-      (hasValue(dto.externalId) || hasValue(dto.lastfmId))
+      (hasValue(dto.externalId) || hasValue(dto.trackKey))
     );
   }
 
   defaultMessage() {
-    return 'Provide either { songId } or { trackName, artistName, and at least one of externalId or lastfmId }';
+    return 'Provide either { songId } or { trackName, artistName, and at least one of externalId or trackKey }';
   }
 }
 
@@ -71,7 +71,7 @@ export class PlaySongDto {
   @Transform(({ value }) => value?.trim())
   @IsNotEmpty()
   @IsString()
-  lastfmId?: string;
+  trackKey?: string;
 
   @IsOptional()
   @IsNumber()

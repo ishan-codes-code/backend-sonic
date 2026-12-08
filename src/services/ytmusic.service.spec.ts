@@ -68,14 +68,14 @@ describe('YtMusicService', () => {
         artist: 'A One, A Two',
         image: 'https://img/big.png',
         duration: 255,
-        lastfmId: 'mapped title-a one a two',
+        trackKey: 'mapped title-a one a two',
       },
       {
         title: 'Wrapped Title',
         artist: 'Solo Artist',
         image: 'https://img/wrapped.png',
         duration: 120,
-        lastfmId: 'wrapped title-solo artist',
+        trackKey: 'wrapped title-solo artist',
       },
     ]);
     expect(search).toHaveBeenCalledWith('Seed Song Seed Artist', {
@@ -149,21 +149,21 @@ describe('YtMusicService', () => {
         artist: 'Bare Artist',
         image: null,
         duration: null,
-        lastfmId: 'no extras-bare artist',
+        trackKey: 'no extras-bare artist',
       },
       {
         title: 'Empty Extras',
         artist: 'Bare Artist',
         image: null,
         duration: null,
-        lastfmId: 'empty extras-bare artist',
+        trackKey: 'empty extras-bare artist',
       },
       {
         title: 'Partial Extras',
         artist: 'Bare Artist',
         image: null,
         duration: null,
-        lastfmId: 'partial extras-bare artist',
+        trackKey: 'partial extras-bare artist',
       },
     ]);
   });
@@ -236,7 +236,7 @@ describe('YtMusicService', () => {
         artist: 'Comeback Artist',
         image: null,
         duration: null,
-        lastfmId: 'recovered-comeback artist',
+        trackKey: 'recovered-comeback artist',
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
@@ -267,7 +267,7 @@ describe('YtMusicService', () => {
         artist: 'New Session Artist',
         image: null,
         duration: null,
-        lastfmId: 'fresh start-new session artist',
+        trackKey: 'fresh start-new session artist',
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
