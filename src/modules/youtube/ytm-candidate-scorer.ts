@@ -1,4 +1,3 @@
-import { normalizeString } from '../../shared/utils/string.utils';
 import { splitArtists } from '../../shared/utils/artist.utils';
 import type { YtmSongCandidate } from '../../services/ytmusic.service';
 
@@ -121,8 +120,27 @@ export function levenshtein(a: string, b: string): number {
   return prev[b.length];
 }
 
+/**
+ * Matching-only normalizer: like normalizeString, but preserves non-Latin
+ * letters instead of erasing them, so distinct mixed-script titles cannot
+ * collapse to the same key (e.g. 'Song One الأخرى' vs 'Song One تم هى هو').
+ * Database keys keep using legacy normalizeString; only matching uses this.
+ */
+export function matchNormalize(value: string): string {
+  if (!value) return '';
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/\(.*?\)/g, '')
+    .replace(/\[.*?\]/g, '')
+    .replace(/[^\p{L}\p{N}\p{M}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function tokens(value: string): string[] {
-  return normalizeString(value ?? '')
+  return matchNormalize(value ?? '')
     .split(' ')
     .filter((token) => token.length > 0);
 }
@@ -150,8 +168,8 @@ export function diceSimilarity(a: string[], b: string[]): number {
 }
 
 export function artistNamesMatch(a: string, b: string): boolean {
-  const normA = normalizeString(a ?? '');
-  const normB = normalizeString(b ?? '');
+  const normA = matchNormalize(a ?? '');
+  const normB = matchNormalize(b ?? '');
   if (!normA || !normB) return false;
   const maxLen = Math.max(normA.length, normB.length);
   return 1 - levenshtein(normA, normB) / maxLen >= ARTIST_MATCH_MIN;

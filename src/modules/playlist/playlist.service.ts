@@ -380,6 +380,7 @@ export class PlaylistService {
       image: song.image ?? null,
       externalId: song.externalId ?? undefined,
       trackKey: song.trackKey ?? undefined,
+      sourceDuration: song.sourceDuration ?? undefined,
     };
   }
 

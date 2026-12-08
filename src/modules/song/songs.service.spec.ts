@@ -278,6 +278,44 @@ describe('SongsService.play Path D matcher wiring', () => {
     });
   });
 
+  it('rounds fractional durations to whole seconds', async () => {
+    const { service, songJobsService, youtubeResolverService } = pathDSetup();
+
+    await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      duration: 262.7,
+    } as any);
+
+    const opts =
+      youtubeResolverService.resolveFromTrackAndArtist.mock.calls[0][2];
+    expect(opts.expectedDurationSec).toBe(263);
+    expect(
+      songJobsService.createProcessJob.mock.calls[0][0].sourceDuration,
+    ).toBe(263);
+  });
+
+  it('rounds a fractional YTM duration for sourceDuration', async () => {
+    const { service, songJobsService, youtubeResolverService } = pathDSetup();
+    youtubeResolverService.resolveFromTrackAndArtist.mockResolvedValue({
+      youtubeId: 'yt999',
+      youtubeTitle: 'T',
+      duration: 300.4,
+      matchSource: 'ytm_search',
+    });
+
+    await service.play({
+      trackName: 'T',
+      artistName: 'A',
+      trackKey: 'k',
+    } as any);
+
+    expect(
+      songJobsService.createProcessJob.mock.calls[0][0].sourceDuration,
+    ).toBe(300);
+  });
+
   it.each([[NaN], [3], [99999]])(
     'ignores garbage duration %p',
     async (duration) => {

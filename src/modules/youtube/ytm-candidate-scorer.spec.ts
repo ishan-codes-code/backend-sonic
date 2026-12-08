@@ -1,5 +1,10 @@
 import type { YtmSongCandidate } from '../../services/ytmusic.service';
-import { MIN_ACCEPT_SCORE, scoreCandidates } from './ytm-candidate-scorer';
+import { normalizeString } from '../../shared/utils/string.utils';
+import {
+  matchNormalize,
+  MIN_ACCEPT_SCORE,
+  scoreCandidates,
+} from './ytm-candidate-scorer';
 
 // Real YTM rows, in YTM rank order.
 const CANDIDATES: YtmSongCandidate[] = [
@@ -176,6 +181,30 @@ describe('ytm-candidate-scorer', () => {
     const result = scoreCandidates(
       { track: 'Tum Hi Ho', artists: ['Arijit Singh'] },
       [partial],
+    );
+
+    expect(result.best).toBeNull();
+    expect(result.scored[0].rejectReason).toBe('title');
+  });
+
+  it('does not collapse distinct mixed-script titles to the same key', () => {
+    const requested = 'Song One الأخرى';
+    const candidate: YtmSongCandidate = {
+      videoId: 'mixed1',
+      title: 'Song One تم هى هو',
+      artists: ['Arijit Singh'],
+      album: null,
+      durationSec: null,
+      thumbnail: null,
+    };
+    // Legacy keys are identical; the matcher must still tell them apart.
+    expect(normalizeString(requested)).toBe('song one');
+    expect(normalizeString(candidate.title)).toBe('song one');
+    expect(matchNormalize(requested)).not.toBe(matchNormalize(candidate.title));
+
+    const result = scoreCandidates(
+      { track: requested, artists: ['Arijit Singh'] },
+      [candidate],
     );
 
     expect(result.best).toBeNull();

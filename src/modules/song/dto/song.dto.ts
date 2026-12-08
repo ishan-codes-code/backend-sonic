@@ -85,7 +85,7 @@ export class PlaySongDto {
   image?: string;
 
   @IsOptional()
-  @Transform(({ value }) => value?.trim())
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsNotEmpty()
   @IsString()
   @MaxLength(300)

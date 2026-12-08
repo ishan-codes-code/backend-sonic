@@ -198,6 +198,24 @@ describe('YoutubeResolverService YTM-first flow', () => {
     expect(httpService.get).toHaveBeenCalledTimes(2);
   });
 
+  it('matches Data API titles with punctuation the request normalized away', async () => {
+    const { service, ytMusicService, httpService } = createService({
+      apiKey: 'key',
+    });
+    ytMusicService.searchSongs.mockResolvedValue([]);
+    mockDataApi(httpService, [
+      dataApiItem('ap1', "Don't Panic (Official Video)", 'Coldplay'),
+    ]);
+
+    const result = await service.resolveFromTrackAndArtist(
+      "Don't Panic",
+      'Coldplay',
+    );
+
+    expect(result.youtubeId).toBe('ap1');
+    expect(result.matchSource).toBe('data_api');
+  });
+
   it('checks Data API hard rejects relative to the requested title', async () => {
     const withLive = createService({ apiKey: 'key' });
     withLive.ytMusicService.searchSongs.mockResolvedValue([]);

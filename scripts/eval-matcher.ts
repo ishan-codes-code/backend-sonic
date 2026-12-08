@@ -40,7 +40,7 @@ interface ExpectedFromItunes {
 }
 
 interface EvalRow {
-  verdict: 'SAME' | 'DIFF' | 'NONE';
+  verdict: 'SAME' | 'DIFF' | 'NONE' | 'ERROR';
   track: string;
   artist: string;
   storedYoutubeId: string;
@@ -171,11 +171,13 @@ async function main(): Promise<void> {
     let best: YtmSongCandidate | null = null;
     let bestScore = '';
     let top3 = '';
+    let queryFailed = false;
     for (const query of queries) {
       let candidates: YtmSongCandidate[] = [];
       try {
         candidates = await ytm.searchSongs(query);
       } catch (error) {
+        queryFailed = true;
         console.warn(
           `  YTM search failed for "${query}": ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -211,7 +213,9 @@ async function main(): Promise<void> {
 
     const verdict: EvalRow['verdict'] =
       best === null
-        ? 'NONE'
+        ? queryFailed
+          ? 'ERROR'
+          : 'NONE'
         : best.videoId === song.youtubeId
           ? 'SAME'
           : 'DIFF';
@@ -286,7 +290,10 @@ async function main(): Promise<void> {
   const same = rows.filter((row) => row.verdict === 'SAME').length;
   const diff = rows.filter((row) => row.verdict === 'DIFF');
   const none = rows.filter((row) => row.verdict === 'NONE').length;
-  console.log(`\nSummary: SAME=${same} DIFF=${diff.length} NONE=${none}`);
+  const errors = rows.filter((row) => row.verdict === 'ERROR').length;
+  console.log(
+    `\nSummary: SAME=${same} DIFF=${diff.length} NONE=${none} ERROR=${errors}`,
+  );
   if (diff.length > 0) {
     console.log('DIFF list (mark which side is right):');
     for (const row of diff) {

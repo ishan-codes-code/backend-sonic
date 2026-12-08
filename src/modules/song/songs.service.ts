@@ -278,7 +278,7 @@ export class SongsService {
         externalId: dto.externalId,
         trackKey: dto.trackKey,
         albumName: dto.albumName ?? ytSong.albumName ?? undefined,
-        sourceDuration: saneDuration ?? ytSong.duration ?? undefined,
+        sourceDuration: saneDuration ?? toWholeSeconds(ytSong.duration),
         matchSource: ytSong.matchSource,
       },
     };
@@ -288,12 +288,20 @@ export class SongsService {
 /**
  * The app currently sends bad durations; only a plausible song length is
  * trusted as the expected duration for matching and safety checks.
+ * Always whole seconds: the value feeds the integer source_duration column.
  */
 function toSaneDuration(value: unknown): number | undefined {
   return typeof value === 'number' &&
     Number.isFinite(value) &&
     value >= 30 &&
     value <= 1200
-    ? value
+    ? Math.round(value)
+    : undefined;
+}
+
+/** Whole seconds or undefined; guards non-YTM/truncated duration sources. */
+function toWholeSeconds(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(value)
     : undefined;
 }

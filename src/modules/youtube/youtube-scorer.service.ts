@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { normalizeString } from '../../shared/utils/string.utils';
 import { YoutubeSearchItem } from './youtube.types';
 
 @Injectable()
@@ -101,8 +102,10 @@ export class YoutubeScorerService {
     const significantTrackWords = normalizedTrack
       .split(/\s+/)
       .filter((w) => w.length > 2);
+    // Compare like with like: normalized words against the normalized title.
+    const normalizedTitle = normalizeString(rawTitle);
     const mentionedTrackWords = significantTrackWords.filter((w) =>
-      title.includes(w),
+      normalizedTitle.includes(w),
     );
     const titleMentionsTrack =
       significantTrackWords.length === 0 ||
