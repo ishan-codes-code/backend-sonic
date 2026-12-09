@@ -19,6 +19,7 @@ interface RecentSeed {
   normalizedTrackName: string;
   normalizedArtistName: string;
   seedWeight: number;
+  youtubeId?: string;
 }
 
 interface ScoredCandidate {
@@ -32,6 +33,7 @@ export interface RecommendationTrack {
   image: string | null;
   duration: number | null;
   trackKey: string | null;
+  youtubeId: string | null;
   score: number;
 }
 
@@ -120,6 +122,7 @@ export class RecommendationService {
         seed.trackName,
         seed.apiArtistName,
         this.perSeedFetchLimit,
+        seed.youtubeId,
       )
       .then((tracks) => {
         if (tracks.length > 0) {
@@ -316,6 +319,7 @@ export class RecommendationService {
     const song = event.song as {
       trackName?: string;
       duration?: number;
+      youtubeId?: string;
       artists?: Array<{ name?: string }>;
     } | null;
     const allArtists = song?.artists || [];
@@ -334,6 +338,7 @@ export class RecommendationService {
       normalizedTrackName,
       normalizedArtistName,
       seedWeight,
+      youtubeId: song.youtubeId,
     };
   }
 
@@ -399,6 +404,7 @@ export class RecommendationService {
             image: track.image ?? null,
             duration: track.duration ?? null,
             trackKey: track.trackKey ?? null,
+            youtubeId: track.youtubeId ?? null,
             score: Number(score.toFixed(4)),
           },
         });

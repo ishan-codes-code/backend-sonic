@@ -207,12 +207,19 @@ export class YtMusicService implements OnModuleInit {
     title: string,
     artist: string,
     limit: number,
+    seedVideoId?: string,
   ): Promise<LastFmTrackMetadata[]> {
     if (!Number.isFinite(limit) || limit <= 0) return [];
     const sessionPromise = this.getInnertube();
     try {
       return await withTimeout(
-        this.fetchSimilarTracks(sessionPromise, title, artist, limit),
+        this.fetchSimilarTracks(
+          sessionPromise,
+          title,
+          artist,
+          limit,
+          seedVideoId,
+        ),
         YTMUSIC_TIMEOUT_MS,
       );
     } catch (error) {
@@ -273,10 +280,33 @@ export class YtMusicService implements OnModuleInit {
     title: string,
     artist: string,
     limit: number,
+    seedVideoId?: string,
   ): Promise<LastFmTrackMetadata[]> {
     const safeLimit = Math.floor(limit);
 
     const yt = await sessionPromise;
+
+    // A known seed video skips the text search; on failure or empty results
+    // the search-then-upNext path below still runs as a fallback.
+    if (seedVideoId) {
+      try {
+        const direct = await yt.music.getUpNext(seedVideoId);
+        const directResults = this.mapUpNextItems(
+          direct,
+          seedVideoId,
+          safeLimit,
+        );
+        if (directResults.length > 0) return directResults;
+        this.logger.warn(
+          `YtMusic up-next for seed ${seedVideoId} yielded no usable tracks; falling back to search`,
+        );
+      } catch (error) {
+        this.logger.warn(
+          `YtMusic up-next for seed ${seedVideoId} failed (${this.errorMessage(error)}); falling back to search`,
+        );
+      }
+    }
+
     const search = await yt.music.search(`${title} ${artist}`, {
       type: 'song',
     });
@@ -284,9 +314,17 @@ export class YtMusicService implements OnModuleInit {
     if (!seedId) return [];
 
     const upNext = await yt.music.getUpNext(seedId);
+    return this.mapUpNextItems(upNext, seedId, safeLimit);
+  }
+
+  private mapUpNextItems(
+    upNext: { contents?: unknown },
+    seedId: string,
+    safeLimit: number,
+  ): LastFmTrackMetadata[] {
     const results: LastFmTrackMetadata[] = [];
 
-    for (const item of upNext.contents ?? []) {
+    for (const item of (upNext.contents ?? []) as unknown[]) {
       if (results.length >= safeLimit) break;
       const video = unwrapUpNextItem(item);
       if (!video || video.video_id === seedId) continue;
@@ -313,6 +351,10 @@ export class YtMusicService implements OnModuleInit {
             ? video.duration.seconds
             : null,
         trackKey: buildLastFmTrackId(mappedTitle, mappedArtist),
+        youtubeId:
+          typeof video.video_id === 'string' && video.video_id
+            ? video.video_id
+            : null,
       });
     }
 

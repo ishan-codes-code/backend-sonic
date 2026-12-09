@@ -71,6 +71,7 @@ export interface LastFmTrackMetadata {
   image: string | null;
   duration?: number | null;
   trackKey?: string | null;
+  youtubeId?: string | null;
 }
 
 export function pickLastFmBestArtworkUrl(

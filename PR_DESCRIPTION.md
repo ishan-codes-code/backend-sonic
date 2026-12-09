@@ -63,7 +63,7 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 - `src/modules/songs/`: Granular song management (catalog, file handling, streaming, and YouTube resolution).
 - `src/modules/playlist/`: CRUD operations with dynamic thumbnailing (mosaic of first 4 unique covers).
 - `src/modules/discovery/`: Genre-based discovery via Last.fm tags.
-- `src/modules/search/`: Last.fm-backed track metadata search.
+- `src/modules/search/`: YouTube Music song search with a 5-minute cache.
 - `src/modules/recommendation/`: Similarity-based discovery with caching.
 - `src/services/`: Shared cross-module services (e.g., `LastFmService`).
 - `src/infrastructure/`: Low-level integrations (DB, R2, Queue, Common Guards).
@@ -134,7 +134,7 @@ Download reliability notes:
 - `POST /auth/logout`: Session termination.
 
 ### Songs & Playback
-- `POST /songs/play`: Unified playback (returns ready URL or job ID).
+- `POST /songs/play`: Unified playback (returns ready URL or job ID). Accepts `{ songId }` or `{ trackName, artistName, albumName?, duration?, image?, externalId?/trackKey?/youtubeId? (at least one) }`; a usable `youtubeId` hint skips matching and downloads that video directly.
 - `GET /songs/job/:jobId`: Polling song processing status.
 - `GET /songs/getAll`: Listing global catalog.
 
@@ -147,9 +147,9 @@ Download reliability notes:
 - `DELETE /playlist/:id`: Delete whole playlist (system playlists protected).
 
 ### Search & Discovery
-- `GET /search?q=...`: Search Last.fm for track metadata.
+- `GET /search?q=...&limit=...`: Search YouTube Music songs (limit 1..20, default 10). Returns `[{ youtubeId, trackName, artistName, albumName, durationSec, image, source: 'ytm' }]`; filters out known durations < 30s or > 1200s; 5-minute cache; 503 when YTM is unavailable.
 - `GET /discovery/genre?genre=...`: Get top tracks for a specific genre.
-- `GET /recommendations?title=...&artist=...`: Get similar tracks (cached for 15 mins).
+- `GET /recommend?limit=...&seedSongId=...`: Similar tracks for the user (radio seeds from history/taste, YTM up-next). Items carry `youtubeId` for direct playback.
 
 ### Admin storage (login + admin role; full API only, not SetupModule or worker)
 - `GET /admin/storage`: Current storage mode and R2 settings state (booleans only, never secrets).

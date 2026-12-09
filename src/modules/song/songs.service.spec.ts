@@ -337,3 +337,119 @@ describe('SongsService.play Path D matcher wiring', () => {
     },
   );
 });
+
+describe('SongsService.play youtubeId hint', () => {
+  const HINT = 'hint9999999';
+
+  it('A2 returns the existing row for a known youtubeId', async () => {
+    const { service, songCatalogService, youtubeResolverService } =
+      createService();
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    (service as any).songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      youtubeId: HINT,
+    } as any);
+
+    expect(songCatalogService.findByYoutubeId).toHaveBeenCalledWith(HINT);
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).not.toHaveBeenCalled();
+    expect(res.type).toBe('ready');
+  });
+
+  it('hint with no existing row skips the resolver via ytm_hint', async () => {
+    const {
+      service,
+      songCatalogService,
+      songJobsService,
+      youtubeResolverService,
+    } = createService();
+
+    await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      youtubeId: HINT,
+      duration: 262,
+      albumName: 'Aashiqui 2',
+    } as any);
+
+    expect(songCatalogService.findByYoutubeId).toHaveBeenCalledWith(HINT);
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).not.toHaveBeenCalled();
+    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+    expect(songJobsService.createProcessJob.mock.calls[0][0]).toMatchObject({
+      youtubeId: HINT,
+      youtubeTitle: 'Tum Hi Ho',
+      matchSource: 'ytm_hint',
+      sourceDuration: 262,
+      albumName: 'Aashiqui 2',
+    });
+  });
+
+  it('ignores a hint in the mismatched set and calls the resolver', async () => {
+    const {
+      service,
+      songCatalogService,
+      songJobsService,
+      youtubeResolverService,
+    } = createService();
+    songJobsService.getMismatchedIds.mockReturnValue(new Set([HINT]));
+    youtubeResolverService.resolveFromTrackAndArtist.mockResolvedValue({
+      youtubeId: 'yt999',
+      youtubeTitle: 'Tum Hi Ho - Arijit Singh',
+      matchSource: 'ytm_search',
+    });
+
+    await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      youtubeId: HINT,
+    } as any);
+
+    expect(songCatalogService.findByYoutubeId).not.toHaveBeenCalledWith(HINT);
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).toHaveBeenCalledTimes(1);
+    const opts =
+      youtubeResolverService.resolveFromTrackAndArtist.mock.calls[0][2];
+    expect(opts.excludeYoutubeIds).toEqual(new Set([HINT]));
+    expect(songJobsService.createProcessJob.mock.calls[0][0]).toMatchObject({
+      youtubeId: 'yt999',
+      matchSource: 'ytm_search',
+    });
+  });
+
+  it('hint plus Path C hit returns the existing row without duplicating', async () => {
+    const {
+      service,
+      songCatalogService,
+      songJobsService,
+      youtubeResolverService,
+    } = createService();
+    songCatalogService.findByNormalizedTrackArtist.mockResolvedValue(
+      makeSong(),
+    );
+    (service as any).songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      youtubeId: HINT,
+    } as any);
+
+    expect(res.type).toBe('ready');
+    expect((res as any).song.youtubeId).toBe('yt123');
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).not.toHaveBeenCalled();
+    expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
+  });
+});

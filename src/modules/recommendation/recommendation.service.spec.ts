@@ -88,6 +88,7 @@ describe('RecommendationService', () => {
         image: 'https://img/shared.png',
         duration: 180,
         trackKey: 'shared track-shared artist',
+        youtubeId: null,
         score: 0.675,
       },
       {
@@ -96,10 +97,65 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.3536,
       },
     ]);
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes seed youtubeIds to getSimilarTracks', async () => {
+    listeningService.getUserHistory.mockResolvedValue([
+      historyEvent('seed-1', 'Seed One', 'Artist One', false, {
+        youtubeId: 'seedvid1',
+      }),
+    ] as any);
+    ytMusicService.getSimilarTracks.mockResolvedValue([]);
+
+    await service.getRecommendationsForUser('user-1', 10);
+
+    expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+      'Seed One',
+      'Artist One',
+      25,
+      'seedvid1',
+    );
+  });
+
+  it('carries youtubeId on tracks with first-seen winning on merge', async () => {
+    listeningService.getUserHistory.mockResolvedValue([
+      historyEvent('seed-1', 'Seed One', 'Artist One'),
+      historyEvent('seed-2', 'Seed Two', 'Artist Two'),
+    ] as any);
+    ytMusicService.getSimilarTracks
+      .mockResolvedValueOnce([
+        {
+          title: 'Shared Track',
+          artist: 'Shared Artist',
+          image: null,
+          duration: null,
+          trackKey: 'shared track-shared artist',
+          youtubeId: 'firstvid',
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          title: 'Shared Track',
+          artist: 'Shared Artist',
+          image: null,
+          duration: null,
+          trackKey: 'shared track-shared artist',
+          youtubeId: 'secondvid',
+        },
+      ]);
+
+    const tracks = await service.getRecommendationsForUser('user-1', 10);
+
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({
+      trackName: 'Shared Track',
+      youtubeId: 'firstvid',
+    });
   });
 
   it('caches per-seed results across calls and users', async () => {
@@ -134,6 +190,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: 'track one-artist one',
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -367,6 +424,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -402,6 +460,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -456,6 +515,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5286,
       },
     ]);
@@ -505,6 +565,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.25,
       },
     ]);
@@ -554,6 +615,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
       {
@@ -562,6 +624,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -571,11 +634,13 @@ describe('RecommendationService', () => {
       'Manual Seed',
       'Manual Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Auto Seed',
       'Auto Artist',
       25,
+      undefined,
     );
   });
 
@@ -614,6 +679,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
       {
@@ -622,6 +688,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -631,12 +698,14 @@ describe('RecommendationService', () => {
       'Auto Seed',
       'Auto Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenNthCalledWith(
       2,
       'Manual Seed',
       'Manual Artist',
       25,
+      undefined,
     );
   });
 
@@ -679,6 +748,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.7,
       },
       {
@@ -687,6 +757,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -741,6 +812,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 1,
       },
       {
@@ -749,6 +821,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -759,6 +832,7 @@ describe('RecommendationService', () => {
       'Anchor Song',
       'Anchor Artist',
       25,
+      undefined,
     );
   });
 
@@ -786,6 +860,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 1,
       },
     ]);
@@ -821,26 +896,31 @@ describe('RecommendationService', () => {
       'Anchor Song',
       'Anchor Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed One',
       'Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed Two',
       'Artist Two',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed Three',
       'Artist Three',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Seed Four',
       'Artist Four',
       25,
+      undefined,
     );
   });
 
@@ -872,21 +952,25 @@ describe('RecommendationService', () => {
       'Signal One',
       'Signal Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Signal Two',
       'Signal Artist Two',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed One',
       'Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Signal Three',
       'Signal Artist Three',
       25,
+      undefined,
     );
   });
 
@@ -921,16 +1005,19 @@ describe('RecommendationService', () => {
       'Anchor Song',
       'Anchor Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed One',
       'Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Seed Two',
       'Artist Two',
       25,
+      undefined,
     );
   });
 
@@ -958,6 +1045,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -966,6 +1054,7 @@ describe('RecommendationService', () => {
       'Seed One',
       'Artist One',
       25,
+      undefined,
     );
   });
 
@@ -997,6 +1086,7 @@ describe('RecommendationService', () => {
           image: null,
           duration: null,
           trackKey: null,
+          youtubeId: null,
           score: 0.5,
         },
       ]);
@@ -1007,6 +1097,7 @@ describe('RecommendationService', () => {
         'Seed One',
         'Artist One',
         25,
+        undefined,
       );
     } finally {
       warnSpy.mockRestore();
@@ -1115,6 +1206,7 @@ describe('RecommendationService', () => {
           image: null,
           duration: null,
           trackKey: null,
+          youtubeId: null,
           score: 0.5,
         },
       ]);
@@ -1123,6 +1215,7 @@ describe('RecommendationService', () => {
         title,
         artist,
         25,
+        undefined,
       );
     }
   });
@@ -1158,11 +1251,13 @@ describe('RecommendationService', () => {
       'Dup Song',
       'Dup Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Other Song',
       'Other Artist',
       25,
+      undefined,
     );
     expect(results.map((track) => track.trackName)).toEqual([
       'Similar to Dup Song',
@@ -1200,6 +1295,7 @@ describe('RecommendationService', () => {
       'Boundary Song',
       'Boundary Artist',
       25,
+      undefined,
     );
   });
 
@@ -1233,6 +1329,7 @@ describe('RecommendationService', () => {
       'Exact Half',
       'Half Artist',
       25,
+      undefined,
     );
   });
 
@@ -1266,6 +1363,7 @@ describe('RecommendationService', () => {
       'Long No Duration',
       'No Artist',
       25,
+      undefined,
     );
   });
 
@@ -1310,16 +1408,19 @@ describe('RecommendationService', () => {
       'Anchor Song',
       'Anchor Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Taste Song',
       'Taste Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Short Song',
       'Short Artist',
       25,
+      undefined,
     );
   });
 
@@ -1350,6 +1451,7 @@ describe('RecommendationService', () => {
       'Seed Five',
       'Artist Five',
       25,
+      undefined,
     );
   });
 
@@ -1382,16 +1484,19 @@ describe('RecommendationService', () => {
       'Signal One',
       'Signal Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed Three',
       'Artist Three',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Seed Four',
       'Artist Four',
       25,
+      undefined,
     );
   });
 
@@ -1426,26 +1531,31 @@ describe('RecommendationService', () => {
       'Signal One',
       'Signal Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Signal Two',
       'Signal Artist Two',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Signal Three',
       'Signal Artist Three',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed One',
       'Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed Two',
       'Artist Two',
       25,
+      undefined,
     );
   });
 
@@ -1483,26 +1593,31 @@ describe('RecommendationService', () => {
       'Anchor Song',
       'Anchor Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Signal One',
       'Signal Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Signal Two',
       'Signal Artist Two',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Seed One',
       'Artist One',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalledWith(
       'Seed Two',
       'Artist Two',
       25,
+      undefined,
     );
   });
 
@@ -1540,21 +1655,25 @@ describe('RecommendationService', () => {
       'Dup Song',
       'Dup Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Taste Song',
       'Taste Artist',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'Taste Two',
       'Taste Artist Two',
       25,
+      undefined,
     );
     expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
       'History Song',
       'History Artist',
       25,
+      undefined,
     );
   });
 
@@ -1589,6 +1708,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 1,
       },
       {
@@ -1597,6 +1717,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.8,
       },
       {
@@ -1605,6 +1726,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5,
       },
     ]);
@@ -1636,6 +1758,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.4,
       },
     ]);
@@ -1661,6 +1784,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 1,
       },
       {
@@ -1669,6 +1793,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.7071,
       },
       {
@@ -1677,6 +1802,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.5774,
       },
     ]);
@@ -1728,6 +1854,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 1.175,
       },
       {
@@ -1736,6 +1863,7 @@ describe('RecommendationService', () => {
         image: null,
         duration: null,
         trackKey: null,
+        youtubeId: null,
         score: 0.3536,
       },
     ]);
@@ -1958,6 +2086,7 @@ function historyEvent(
     durationListenedSeconds?: number;
     songDuration?: number;
     artists?: string[];
+    youtubeId?: string;
   } = {},
 ) {
   return {
@@ -1969,6 +2098,7 @@ function historyEvent(
       id,
       trackName,
       duration: options.songDuration ?? 200,
+      youtubeId: options.youtubeId,
       artists: (options.artists ?? [artistName]).map((name) => ({
         name,
         normalizedName: name.toLowerCase(),

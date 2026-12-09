@@ -69,6 +69,7 @@ describe('YtMusicService', () => {
         image: 'https://img/big.png',
         duration: 255,
         trackKey: 'mapped title-a one a two',
+        youtubeId: 'vid1',
       },
       {
         title: 'Wrapped Title',
@@ -76,6 +77,7 @@ describe('YtMusicService', () => {
         image: 'https://img/wrapped.png',
         duration: 120,
         trackKey: 'wrapped title-solo artist',
+        youtubeId: 'vid2',
       },
     ]);
     expect(search).toHaveBeenCalledWith('Seed Song Seed Artist', {
@@ -150,6 +152,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'no extras-bare artist',
+        youtubeId: 'v1',
       },
       {
         title: 'Empty Extras',
@@ -157,6 +160,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'empty extras-bare artist',
+        youtubeId: 'v2',
       },
       {
         title: 'Partial Extras',
@@ -164,6 +168,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'partial extras-bare artist',
+        youtubeId: 'v3',
       },
     ]);
   });
@@ -237,6 +242,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'recovered-comeback artist',
+        youtubeId: 'v1',
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
@@ -268,6 +274,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'fresh start-new session artist',
+        youtubeId: 'v1',
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
@@ -400,6 +407,112 @@ describe('YtMusicService', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  describe('getSimilarTracks with seedVideoId', () => {
+    it('skips the text search and reads up-next directly', async () => {
+      const search = jest.fn();
+      const getUpNext = jest.fn().mockResolvedValue({
+        contents: [
+          {
+            video_id: 'seed9',
+            title: 'Seed Song',
+            artists: [{ name: 'Seed Artist' }],
+          },
+          {
+            video_id: 'sim1',
+            title: 'Similar One',
+            artists: [{ name: 'Other Artist' }],
+          },
+        ],
+      });
+      mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+      await expect(
+        service.getSimilarTracks('Seed Song', 'Seed Artist', 10, 'seed9'),
+      ).resolves.toEqual([
+        {
+          title: 'Similar One',
+          artist: 'Other Artist',
+          image: null,
+          duration: null,
+          trackKey: 'similar one-other artist',
+          youtubeId: 'sim1',
+        },
+      ]);
+      expect(search).not.toHaveBeenCalled();
+      expect(getUpNext).toHaveBeenCalledWith('seed9');
+    });
+
+    it('falls back to the search path when direct up-next fails', async () => {
+      const { search, getUpNext } = mockMusic(searchResult('seed1'), {
+        contents: [
+          {
+            video_id: 'v1',
+            title: 'Fallback Hit',
+            artists: [{ name: 'A' }],
+          },
+        ],
+      });
+      getUpNext.mockRejectedValueOnce(new Error('up-next down'));
+
+      const tracks = await service.getSimilarTracks('Seed', 'A', 10, 'badseed');
+
+      expect(tracks.map((track) => track.title)).toEqual(['Fallback Hit']);
+      expect(search).toHaveBeenCalledWith('Seed A', { type: 'song' });
+      expect(getUpNext).toHaveBeenCalledWith('badseed');
+      expect(getUpNext).toHaveBeenCalledWith('seed1');
+    });
+
+    it('falls back to the search path when direct up-next is empty', async () => {
+      const search = jest.fn().mockResolvedValue(searchResult('seed1'));
+      const getUpNext = jest
+        .fn()
+        .mockResolvedValueOnce({ contents: [] })
+        .mockResolvedValue({
+          contents: [
+            {
+              video_id: 'v1',
+              title: 'Fallback Hit',
+              artists: [{ name: 'A' }],
+            },
+          ],
+        });
+      mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+      const tracks = await service.getSimilarTracks(
+        'Seed',
+        'A',
+        10,
+        'emptyseed',
+      );
+
+      expect(tracks.map((track) => track.title)).toEqual(['Fallback Hit']);
+      expect(search).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps a missing video id to a null youtubeId', async () => {
+      mockMusic(searchResult('seed1'), {
+        contents: [
+          {
+            video_id: '',
+            title: 'No Video Id',
+            artists: [{ name: 'A' }],
+          },
+        ],
+      });
+
+      await expect(service.getSimilarTracks('Seed', 'A', 10)).resolves.toEqual([
+        {
+          title: 'No Video Id',
+          artist: 'A',
+          image: null,
+          duration: null,
+          trackKey: 'no video id-a',
+          youtubeId: null,
+        },
+      ]);
+    });
   });
 
   describe('searchSongs', () => {

@@ -1,11 +1,10 @@
 import { Module } from '@nestjs/common';
-import { HttpModule } from '@nestjs/axios';
 import { SearchController } from './search.controller';
-import { LastFmService } from '../../services/lastfm.service';
+import { SearchService } from './search.service';
+import { YtMusicService } from '../../services/ytmusic.service';
 
 @Module({
-  imports: [HttpModule],
   controllers: [SearchController],
-  providers: [LastFmService],
+  providers: [SearchService, YtMusicService],
 })
 export class SearchModule {}
