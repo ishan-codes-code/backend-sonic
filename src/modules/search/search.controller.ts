@@ -1,17 +1,15 @@
-import { Controller, Get, Query, BadRequestException, UseGuards } from '@nestjs/common';
-import { LastFmService } from '../../services/lastfm.service';
+import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
+import { SearchQueryDto } from './dto/search.dto';
+import { SearchService } from './search.service';
 
 @Controller('search')
 @UseGuards(JwtAuthGuard)
 export class SearchController {
-  constructor(private readonly lastFmService: LastFmService) { }
+  constructor(private readonly searchService: SearchService) {}
 
   @Get()
-  async searchTracks(@Query('q') query: string) {
-    if (!query || query.trim().length === 0) {
-      throw new BadRequestException('Search query is required');
-    }
-    return this.lastFmService.searchLastFmTracks(query);
+  async searchTracks(@Query() query: SearchQueryDto) {
+    return this.searchService.search(query.q, query.limit ?? 10);
   }
 }

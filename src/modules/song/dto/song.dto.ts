@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Validate,
   ValidationArguments,
@@ -22,6 +23,8 @@ class PlaySongPayloadShape implements ValidatorConstraintInterface {
       dto.artistName,
       dto.externalId,
       dto.trackKey,
+      dto.youtubeId,
+      dto.albumName,
       dto.duration,
       dto.image,
     ];
@@ -34,12 +37,14 @@ class PlaySongPayloadShape implements ValidatorConstraintInterface {
     return (
       hasValue(dto.trackName) &&
       hasValue(dto.artistName) &&
-      (hasValue(dto.externalId) || hasValue(dto.trackKey))
+      (hasValue(dto.externalId) ||
+        hasValue(dto.trackKey) ||
+        hasValue(dto.youtubeId))
     );
   }
 
   defaultMessage() {
-    return 'Provide either { songId } or { trackName, artistName, and at least one of externalId or trackKey }';
+    return 'Provide either { songId } or { trackName, artistName, and at least one of externalId, trackKey or youtubeId }';
   }
 }
 
@@ -90,6 +95,11 @@ export class PlaySongDto {
   @IsString()
   @MaxLength(300)
   albumName?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Matches(/^[A-Za-z0-9_-]{11}$/)
+  youtubeId?: string;
 
   @Validate(PlaySongPayloadShape)
   private readonly payloadShape?: never;

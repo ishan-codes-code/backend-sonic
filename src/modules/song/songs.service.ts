@@ -124,7 +124,6 @@ export class SongsService {
       externalId: song.externalId ?? undefined,
       trackKey: song.trackKey ?? undefined,
       albumName: song.albumName ?? undefined,
-      sourceDuration: song.sourceDuration ?? undefined,
     };
   }
 
@@ -204,6 +203,21 @@ export class SongsService {
     const incomingNames = splitArtists(dto.artistName!);
     const normalizedPrimaryArtistName = normalizeString(incomingNames[0]);
 
+    // Path A2: youtubeId hint — direct lookup unless the id previously
+    // downloaded the wrong audio (then the hint is ignored below). A hit
+    // returns the stored row as is; hint metadata is never synced into it.
+    if (
+      dto.youtubeId &&
+      !this.songJobsService.getMismatchedIds().has(dto.youtubeId)
+    ) {
+      const existingByYoutubeId = await this.songCatalogService.findByYoutubeId(
+        dto.youtubeId,
+      );
+      if (existingByYoutubeId) {
+        return { type: 'existing', song: existingByYoutubeId };
+      }
+    }
+
     // Path B: external ID dedup lookup
     const existingByExternalId =
       await this.songCatalogService.findByExternalOrTrackKey(
@@ -246,13 +260,36 @@ export class SongsService {
 
     // Path D: resolve via YouTube, then insert stub record
     const saneDuration = toSaneDuration(dto.duration);
+    const mismatchedIds = this.songJobsService.getMismatchedIds();
+
+    // A usable youtubeId hint skips the resolver entirely.
+    if (dto.youtubeId && !mismatchedIds.has(dto.youtubeId)) {
+      return {
+        type: 'resolved',
+        data: {
+          youtubeId: dto.youtubeId,
+          trackName: dto.trackName!,
+          artistName: dto.artistName!,
+          normalizedTrackName,
+          normalizedArtistName,
+          youtubeTitle: dto.trackName!,
+          image: dto.image ?? null,
+          externalId: dto.externalId,
+          trackKey: dto.trackKey,
+          albumName: dto.albumName ?? undefined,
+          sourceDuration: saneDuration,
+          matchSource: 'ytm_hint',
+        },
+      };
+    }
+
     const ytSong = await this.youtubeResolverService.resolveFromTrackAndArtist(
       dto.trackName!,
       dto.artistName!,
       {
         expectedDurationSec: saneDuration,
         albumName: dto.albumName,
-        excludeYoutubeIds: this.songJobsService.getMismatchedIds(),
+        excludeYoutubeIds: mismatchedIds,
       },
     );
 
@@ -288,7 +325,8 @@ export class SongsService {
 /**
  * The app currently sends bad durations; only a plausible song length is
  * trusted as the expected duration for matching and safety checks.
- * Always whole seconds: the value feeds the integer source_duration column.
+ * Always whole seconds: the value is the in-memory expected length carried
+ * on the job for the post-download duration check.
  */
 function toSaneDuration(value: unknown): number | undefined {
   return typeof value === 'number' &&

@@ -1,5 +1,9 @@
 import { Logger } from '@nestjs/common';
-import { YtMusicService } from './ytmusic.service';
+import {
+  pickBestThumbnail,
+  upscaleYtmThumbnailUrl,
+  YtMusicService,
+} from './ytmusic.service';
 import { Innertube } from 'youtubei.js';
 
 jest.mock('youtubei.js', () => ({
@@ -69,6 +73,7 @@ describe('YtMusicService', () => {
         image: 'https://img/big.png',
         duration: 255,
         trackKey: 'mapped title-a one a two',
+        youtubeId: 'vid1',
       },
       {
         title: 'Wrapped Title',
@@ -76,6 +81,7 @@ describe('YtMusicService', () => {
         image: 'https://img/wrapped.png',
         duration: 120,
         trackKey: 'wrapped title-solo artist',
+        youtubeId: 'vid2',
       },
     ]);
     expect(search).toHaveBeenCalledWith('Seed Song Seed Artist', {
@@ -150,6 +156,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'no extras-bare artist',
+        youtubeId: 'v1',
       },
       {
         title: 'Empty Extras',
@@ -157,6 +164,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'empty extras-bare artist',
+        youtubeId: 'v2',
       },
       {
         title: 'Partial Extras',
@@ -164,6 +172,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'partial extras-bare artist',
+        youtubeId: 'v3',
       },
     ]);
   });
@@ -237,6 +246,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'recovered-comeback artist',
+        youtubeId: 'v1',
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
@@ -268,6 +278,7 @@ describe('YtMusicService', () => {
         image: null,
         duration: null,
         trackKey: 'fresh start-new session artist',
+        youtubeId: 'v1',
       },
     ]);
     expect(mockCreate).toHaveBeenCalledTimes(2);
@@ -402,6 +413,143 @@ describe('YtMusicService', () => {
     }
   });
 
+  describe('getSimilarTracks with seedVideoId', () => {
+    it('skips the text search and reads up-next directly', async () => {
+      const search = jest.fn();
+      const getUpNext = jest.fn().mockResolvedValue({
+        contents: [
+          {
+            video_id: 'seed9',
+            title: 'Seed Song',
+            artists: [{ name: 'Seed Artist' }],
+          },
+          {
+            video_id: 'sim1',
+            title: 'Similar One',
+            artists: [{ name: 'Other Artist' }],
+          },
+        ],
+      });
+      mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+      await expect(
+        service.getSimilarTracks('Seed Song', 'Seed Artist', 10, 'seed9'),
+      ).resolves.toEqual([
+        {
+          title: 'Similar One',
+          artist: 'Other Artist',
+          image: null,
+          duration: null,
+          trackKey: 'similar one-other artist',
+          youtubeId: 'sim1',
+        },
+      ]);
+      expect(search).not.toHaveBeenCalled();
+      expect(getUpNext).toHaveBeenCalledWith('seed9');
+    });
+
+    it('falls back to the search path when direct up-next fails', async () => {
+      const { search, getUpNext } = mockMusic(searchResult('seed1'), {
+        contents: [
+          {
+            video_id: 'v1',
+            title: 'Fallback Hit',
+            artists: [{ name: 'A' }],
+          },
+        ],
+      });
+      getUpNext.mockRejectedValueOnce(new Error('up-next down'));
+
+      const tracks = await service.getSimilarTracks('Seed', 'A', 10, 'badseed');
+
+      expect(tracks.map((track) => track.title)).toEqual(['Fallback Hit']);
+      expect(search).toHaveBeenCalledWith('Seed A', { type: 'song' });
+      expect(getUpNext).toHaveBeenCalledWith('badseed');
+      expect(getUpNext).toHaveBeenCalledWith('seed1');
+    });
+
+    it('falls back to search when the direct up-next attempt hangs', async () => {
+      jest.useFakeTimers();
+      try {
+        const search = jest.fn().mockResolvedValue(searchResult('seed1'));
+        const getUpNext = jest
+          .fn()
+          .mockReturnValueOnce(new Promise(() => {}))
+          .mockResolvedValue({
+            contents: [
+              {
+                video_id: 'v1',
+                title: 'Fallback Hit',
+                artists: [{ name: 'A' }],
+              },
+            ],
+          });
+        mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+        const pending = service.getSimilarTracks('Seed', 'A', 10, 'hangseed');
+        await jest.advanceTimersByTimeAsync(4000);
+        const tracks = await pending;
+
+        expect(tracks.map((track) => track.title)).toEqual(['Fallback Hit']);
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(getUpNext).toHaveBeenCalledWith('hangseed');
+        expect(getUpNext).toHaveBeenCalledWith('seed1');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('falls back to the search path when direct up-next is empty', async () => {
+      const search = jest.fn().mockResolvedValue(searchResult('seed1'));
+      const getUpNext = jest
+        .fn()
+        .mockResolvedValueOnce({ contents: [] })
+        .mockResolvedValue({
+          contents: [
+            {
+              video_id: 'v1',
+              title: 'Fallback Hit',
+              artists: [{ name: 'A' }],
+            },
+          ],
+        });
+      mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+      const tracks = await service.getSimilarTracks(
+        'Seed',
+        'A',
+        10,
+        'emptyseed',
+      );
+
+      expect(tracks.map((track) => track.title)).toEqual(['Fallback Hit']);
+      expect(search).toHaveBeenCalledTimes(1);
+    });
+
+    it('maps a missing video id to a null youtubeId', async () => {
+      mockMusic(searchResult('seed1'), {
+        contents: [
+          {
+            video_id: '',
+            title: 'No Video Id',
+            artists: [{ name: 'A' }],
+          },
+        ],
+      });
+
+      await expect(service.getSimilarTracks('Seed', 'A', 10)).resolves.toEqual([
+        {
+          title: 'No Video Id',
+          artist: 'A',
+          image: null,
+          duration: null,
+          trackKey: 'no video id-a',
+          youtubeId: null,
+        },
+      ]);
+    });
+  });
+
   describe('searchSongs', () => {
     it('maps song items and drops non-songs or incomplete items', async () => {
       const search = jest.fn().mockResolvedValue({
@@ -512,5 +660,76 @@ describe('YtMusicService', () => {
       await expect(service.searchSongs('q')).resolves.toEqual([]);
       expect(mockCreate).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('pickBestThumbnail', () => {
+  const small = { url: 'https://img/small.png', width: 60 };
+  const big = { url: 'https://img/big.png', width: 500 };
+
+  it('picks the widest entry from a plain array', () => {
+    expect(pickBestThumbnail([small, big])).toBe('https://img/big.png');
+    expect(pickBestThumbnail([big, small])).toBe('https://img/big.png');
+  });
+
+  it('reads the array from .contents on MusicThumbnail objects', () => {
+    expect(pickBestThumbnail({ type: 'MusicThumbnail', contents: [small, big] })).toBe(
+      'https://img/big.png',
+    );
+  });
+
+  it('reads the array from .thumbnails objects', () => {
+    expect(pickBestThumbnail({ thumbnails: [small, big] })).toBe(
+      'https://img/big.png',
+    );
+  });
+
+  it.each([[undefined], [null], ['nope'], [42], [[]], [{}], [{ contents: [] }], [[{ noUrl: true }]], [[{ url: 42 }]], [[{ url: '' }]]])(
+    'returns null for empty or garbage input %p',
+    (input) => {
+      expect(pickBestThumbnail(input)).toBeNull();
+    },
+  );
+
+  it('skips entries without a usable url', () => {
+    expect(
+      pickBestThumbnail([{ url: 42 }, null, 'junk', small] as any),
+    ).toBe('https://img/small.png');
+  });
+
+  it('upscales YTM size suffixes to w544-h544', () => {
+    expect(
+      pickBestThumbnail([
+        {
+          url: 'https://yt3.googleusercontent.com/abc=w120-h120-l90-rj',
+          width: 120,
+        },
+      ]),
+    ).toBe('https://yt3.googleusercontent.com/abc=w544-h544-l90-rj');
+  });
+
+  it('leaves i.ytimg.com URLs untouched', () => {
+    expect(
+      pickBestThumbnail([
+        { url: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg', width: 480 },
+      ]),
+    ).toBe('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+  });
+});
+
+describe('upscaleYtmThumbnailUrl', () => {
+  it('rewrites =w123-h123 suffixes and leaves other URLs alone', () => {
+    expect(upscaleYtmThumbnailUrl('https://x/y=w60-h60-p')).toBe(
+      'https://x/y=w544-h544-p',
+    );
+    expect(upscaleYtmThumbnailUrl('https://x/y=w544-h544-p')).toBe(
+      'https://x/y=w544-h544-p',
+    );
+    expect(
+      upscaleYtmThumbnailUrl('https://i.ytimg.com/vi/abc123/hqdefault.jpg'),
+    ).toBe('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+    expect(upscaleYtmThumbnailUrl('https://img/big.png')).toBe(
+      'https://img/big.png',
+    );
   });
 });

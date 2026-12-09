@@ -4,6 +4,7 @@ import { Innertube } from 'youtubei.js';
 import { buildLastFmTrackId, LastFmTrackMetadata } from './lastfm.service';
 
 const YTMUSIC_TIMEOUT_MS = 8000;
+const YTMUSIC_UPNEXT_TIMEOUT_MS = 4000;
 // YouTube response headers exceed Node's 16 KB default fetch limit
 // (UND_ERR_HEADERS_OVERFLOW), so Innertube gets a large-header dispatcher.
 const YTMUSIC_MAX_HEADER_SIZE = 1024 * 1024;
@@ -72,11 +73,35 @@ function unwrapUpNextItem(item: unknown): UpNextVideo | null {
   return 'video_id' in item ? (item as UpNextVideo) : null;
 }
 
-function pickBestThumbnail(thumbnails: unknown): string | null {
-  if (!Array.isArray(thumbnails)) return null;
+/**
+ * Rewrite a YTM thumbnail size suffix (=w123-h123...) to 544px square.
+ * Non-YTM URLs (e.g. i.ytimg.com) have no such suffix and pass through.
+ */
+export function upscaleYtmThumbnailUrl(url: string): string {
+  return /=w\d+-h\d+/.test(url)
+    ? url.replace(/=w\d+-h\d+/, '=w544-h544')
+    : url;
+}
+
+function thumbnailEntries(input: unknown): unknown[] {
+  if (Array.isArray(input)) return input;
+  if (input && typeof input === 'object') {
+    const holder = input as { contents?: unknown; thumbnails?: unknown };
+    if (Array.isArray(holder.contents)) return holder.contents;
+    if (Array.isArray(holder.thumbnails)) return holder.thumbnails;
+  }
+  return [];
+}
+
+/**
+ * Pick the widest thumbnail URL. Accepts a plain array (up-next items) or a
+ * MusicThumbnail-style object holding the array at .contents or .thumbnails
+ * (music search items). Returns null only when no entry has a string url.
+ */
+export function pickBestThumbnail(thumbnails: unknown): string | null {
   let bestUrl: string | null = null;
   let bestWidth = -1;
-  for (const thumbnail of thumbnails) {
+  for (const thumbnail of thumbnailEntries(thumbnails)) {
     const url = (thumbnail as { url?: unknown } | null)?.url;
     if (typeof url !== 'string' || !url) continue;
     const width = (thumbnail as { width?: unknown })?.width;
@@ -86,7 +111,7 @@ function pickBestThumbnail(thumbnails: unknown): string | null {
       bestUrl = url;
     }
   }
-  return bestUrl;
+  return bestUrl ? upscaleYtmThumbnailUrl(bestUrl) : null;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -207,12 +232,19 @@ export class YtMusicService implements OnModuleInit {
     title: string,
     artist: string,
     limit: number,
+    seedVideoId?: string,
   ): Promise<LastFmTrackMetadata[]> {
     if (!Number.isFinite(limit) || limit <= 0) return [];
     const sessionPromise = this.getInnertube();
     try {
       return await withTimeout(
-        this.fetchSimilarTracks(sessionPromise, title, artist, limit),
+        this.fetchSimilarTracks(
+          sessionPromise,
+          title,
+          artist,
+          limit,
+          seedVideoId,
+        ),
         YTMUSIC_TIMEOUT_MS,
       );
     } catch (error) {
@@ -273,10 +305,38 @@ export class YtMusicService implements OnModuleInit {
     title: string,
     artist: string,
     limit: number,
+    seedVideoId?: string,
   ): Promise<LastFmTrackMetadata[]> {
     const safeLimit = Math.floor(limit);
 
     const yt = await sessionPromise;
+
+    // A known seed video skips the text search; on failure, timeout or
+    // empty results the search-then-upNext path below still runs as a
+    // fallback. The direct attempt has its own shorter deadline so a hang
+    // cannot eat the overall timeout before the fallback runs.
+    if (seedVideoId) {
+      try {
+        const direct = await withTimeout(
+          yt.music.getUpNext(seedVideoId),
+          YTMUSIC_UPNEXT_TIMEOUT_MS,
+        );
+        const directResults = this.mapUpNextItems(
+          direct,
+          seedVideoId,
+          safeLimit,
+        );
+        if (directResults.length > 0) return directResults;
+        this.logger.warn(
+          `YtMusic up-next for seed ${seedVideoId} yielded no usable tracks; falling back to search`,
+        );
+      } catch (error) {
+        this.logger.warn(
+          `YtMusic up-next for seed ${seedVideoId} failed (${this.errorMessage(error)}); falling back to search`,
+        );
+      }
+    }
+
     const search = await yt.music.search(`${title} ${artist}`, {
       type: 'song',
     });
@@ -284,9 +344,17 @@ export class YtMusicService implements OnModuleInit {
     if (!seedId) return [];
 
     const upNext = await yt.music.getUpNext(seedId);
+    return this.mapUpNextItems(upNext, seedId, safeLimit);
+  }
+
+  private mapUpNextItems(
+    upNext: { contents?: unknown },
+    seedId: string,
+    safeLimit: number,
+  ): LastFmTrackMetadata[] {
     const results: LastFmTrackMetadata[] = [];
 
-    for (const item of upNext.contents ?? []) {
+    for (const item of (upNext.contents ?? []) as unknown[]) {
       if (results.length >= safeLimit) break;
       const video = unwrapUpNextItem(item);
       if (!video || video.video_id === seedId) continue;
@@ -313,6 +381,10 @@ export class YtMusicService implements OnModuleInit {
             ? video.duration.seconds
             : null,
         trackKey: buildLastFmTrackId(mappedTitle, mappedArtist),
+        youtubeId:
+          typeof video.video_id === 'string' && video.video_id
+            ? video.video_id
+            : null,
       });
     }
 
