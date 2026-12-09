@@ -1,5 +1,9 @@
 import { Logger } from '@nestjs/common';
-import { YtMusicService } from './ytmusic.service';
+import {
+  pickBestThumbnail,
+  upscaleYtmThumbnailUrl,
+  YtMusicService,
+} from './ytmusic.service';
 import { Innertube } from 'youtubei.js';
 
 jest.mock('youtubei.js', () => ({
@@ -625,5 +629,76 @@ describe('YtMusicService', () => {
       await expect(service.searchSongs('q')).resolves.toEqual([]);
       expect(mockCreate).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('pickBestThumbnail', () => {
+  const small = { url: 'https://img/small.png', width: 60 };
+  const big = { url: 'https://img/big.png', width: 500 };
+
+  it('picks the widest entry from a plain array', () => {
+    expect(pickBestThumbnail([small, big])).toBe('https://img/big.png');
+    expect(pickBestThumbnail([big, small])).toBe('https://img/big.png');
+  });
+
+  it('reads the array from .contents on MusicThumbnail objects', () => {
+    expect(pickBestThumbnail({ type: 'MusicThumbnail', contents: [small, big] })).toBe(
+      'https://img/big.png',
+    );
+  });
+
+  it('reads the array from .thumbnails objects', () => {
+    expect(pickBestThumbnail({ thumbnails: [small, big] })).toBe(
+      'https://img/big.png',
+    );
+  });
+
+  it.each([[undefined], [null], ['nope'], [42], [[]], [{}], [{ contents: [] }], [[{ noUrl: true }]], [[{ url: 42 }]], [[{ url: '' }]]])(
+    'returns null for empty or garbage input %p',
+    (input) => {
+      expect(pickBestThumbnail(input)).toBeNull();
+    },
+  );
+
+  it('skips entries without a usable url', () => {
+    expect(
+      pickBestThumbnail([{ url: 42 }, null, 'junk', small] as any),
+    ).toBe('https://img/small.png');
+  });
+
+  it('upscales YTM size suffixes to w544-h544', () => {
+    expect(
+      pickBestThumbnail([
+        {
+          url: 'https://yt3.googleusercontent.com/abc=w120-h120-l90-rj',
+          width: 120,
+        },
+      ]),
+    ).toBe('https://yt3.googleusercontent.com/abc=w544-h544-l90-rj');
+  });
+
+  it('leaves i.ytimg.com URLs untouched', () => {
+    expect(
+      pickBestThumbnail([
+        { url: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg', width: 480 },
+      ]),
+    ).toBe('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+  });
+});
+
+describe('upscaleYtmThumbnailUrl', () => {
+  it('rewrites =w123-h123 suffixes and leaves other URLs alone', () => {
+    expect(upscaleYtmThumbnailUrl('https://x/y=w60-h60-p')).toBe(
+      'https://x/y=w544-h544-p',
+    );
+    expect(upscaleYtmThumbnailUrl('https://x/y=w544-h544-p')).toBe(
+      'https://x/y=w544-h544-p',
+    );
+    expect(
+      upscaleYtmThumbnailUrl('https://i.ytimg.com/vi/abc123/hqdefault.jpg'),
+    ).toBe('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+    expect(upscaleYtmThumbnailUrl('https://img/big.png')).toBe(
+      'https://img/big.png',
+    );
   });
 });
