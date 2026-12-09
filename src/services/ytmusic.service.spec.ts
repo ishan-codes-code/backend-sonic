@@ -468,6 +468,37 @@ describe('YtMusicService', () => {
       expect(getUpNext).toHaveBeenCalledWith('seed1');
     });
 
+    it('falls back to search when the direct up-next attempt hangs', async () => {
+      jest.useFakeTimers();
+      try {
+        const search = jest.fn().mockResolvedValue(searchResult('seed1'));
+        const getUpNext = jest
+          .fn()
+          .mockReturnValueOnce(new Promise(() => {}))
+          .mockResolvedValue({
+            contents: [
+              {
+                video_id: 'v1',
+                title: 'Fallback Hit',
+                artists: [{ name: 'A' }],
+              },
+            ],
+          });
+        mockCreate.mockResolvedValue({ music: { search, getUpNext } });
+
+        const pending = service.getSimilarTracks('Seed', 'A', 10, 'hangseed');
+        await jest.advanceTimersByTimeAsync(4000);
+        const tracks = await pending;
+
+        expect(tracks.map((track) => track.title)).toEqual(['Fallback Hit']);
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(getUpNext).toHaveBeenCalledWith('hangseed');
+        expect(getUpNext).toHaveBeenCalledWith('seed1');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('falls back to the search path when direct up-next is empty', async () => {
       const search = jest.fn().mockResolvedValue(searchResult('seed1'));
       const getUpNext = jest

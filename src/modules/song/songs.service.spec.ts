@@ -392,6 +392,53 @@ describe('SongsService.play youtubeId hint', () => {
     });
   });
 
+  it('A2 hint hit leaves mismatched catalog metadata untouched', async () => {
+    const { service, songCatalogService, youtubeResolverService } =
+      createService();
+    const artistService = (service as any).artistService;
+    songCatalogService.findByYoutubeId.mockResolvedValue(
+      makeSong({ trackName: 'Stored Track' }),
+    );
+    (service as any).songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Hint Track',
+      artistName: 'Hint Artist',
+      externalId: 'ext-new',
+      trackKey: 'k',
+      youtubeId: HINT,
+    } as any);
+
+    expect(res.type).toBe('ready');
+    expect(songCatalogService.updateSong).not.toHaveBeenCalled();
+    expect(artistService.syncSongArtists).not.toHaveBeenCalled();
+    expect(
+      youtubeResolverService.resolveFromTrackAndArtist,
+    ).not.toHaveBeenCalled();
+    expect((res as any).song.trackName).toBe('Stored Track');
+    expect((res as any).song.externalId).toBeNull();
+  });
+
+  it('A2 hint hit does not overwrite the stored image', async () => {
+    const { service, songCatalogService } = createService();
+    songCatalogService.findByYoutubeId.mockResolvedValue(
+      makeSong({ image: 'stored.png' }),
+    );
+    (service as any).songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Tum Hi Ho',
+      artistName: 'Arijit Singh',
+      trackKey: 'k',
+      youtubeId: HINT,
+      image: 'https://ytm/thumb.png',
+    } as any);
+
+    expect(res.type).toBe('ready');
+    expect(songCatalogService.updateSong).not.toHaveBeenCalled();
+    expect((res as any).song.image).toBe('stored.png');
+  });
+
   it('ignores a hint in the mismatched set and calls the resolver', async () => {
     const {
       service,

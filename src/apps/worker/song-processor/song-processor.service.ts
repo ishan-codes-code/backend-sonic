@@ -331,11 +331,6 @@ export class SongProcessorService {
           externalId: data.externalId ?? null,
           trackKey: data.trackKey ?? null,
           albumName: data.albumName ?? null,
-          sourceDuration:
-            typeof data.sourceDuration === 'number' &&
-            Number.isFinite(data.sourceDuration)
-              ? Math.round(data.sourceDuration)
-              : null,
           matchSource: data.matchSource ?? null,
           r2Key: result.r2Key,
           duration: result.duration,

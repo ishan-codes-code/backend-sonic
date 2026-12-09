@@ -65,7 +65,6 @@ export const songs = pgTable('songs', {
   // 🧾 DEBUG / FALLBACK
   youtubeTitle: text('youtube_title'),
 
-  sourceDuration: integer('source_duration'),
   matchSource: text('match_source', {
     enum: ['ytm_hint', 'ytm_search', 'data_api', 'user_correction'],
   }),

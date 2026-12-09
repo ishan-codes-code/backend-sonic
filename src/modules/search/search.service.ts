@@ -1,4 +1,8 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { YtMusicService } from '../../services/ytmusic.service';
 
 export interface SearchResultItem {
@@ -15,6 +19,9 @@ const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const SEARCH_CACHE_MAX_ENTRIES = 200;
 const MIN_SONG_DURATION_SEC = 30;
 const MAX_SONG_DURATION_SEC = 1200;
+// Over-fetch so the duration filter below cannot starve the page.
+const SEARCH_OVERFETCH = 5;
+const SEARCH_FETCH_MAX = 25;
 
 interface SearchCacheEntry {
   expiresAt: number;
@@ -23,6 +30,7 @@ interface SearchCacheEntry {
 
 @Injectable()
 export class SearchService {
+  private readonly logger = new Logger(SearchService.name);
   private readonly cache = new Map<string, SearchCacheEntry>();
   private readonly inFlight = new Map<string, Promise<SearchResultItem[]>>();
 
@@ -53,7 +61,10 @@ export class SearchService {
   ): Promise<SearchResultItem[]> {
     let results: SearchResultItem[];
     try {
-      const candidates = await this.ytMusicService.searchSongs(q, limit);
+      const candidates = await this.ytMusicService.searchSongs(
+        q,
+        Math.min(limit + SEARCH_OVERFETCH, SEARCH_FETCH_MAX),
+      );
       results = candidates
         .filter(
           (candidate) =>
@@ -69,8 +80,12 @@ export class SearchService {
           durationSec: candidate.durationSec,
           image: candidate.thumbnail,
           source: 'ytm' as const,
-        }));
-    } catch {
+        }))
+        .slice(0, limit);
+    } catch (error) {
+      this.logger.warn(
+        `YTM search failed (query length ${q.length}): ${error instanceof Error ? error.message : String(error)}`,
+      );
       throw new ServiceUnavailableException(
         'Search is temporarily unavailable',
       );

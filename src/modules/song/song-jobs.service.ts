@@ -513,7 +513,6 @@ export class SongJobsService {
       externalId: song.externalId ?? undefined,
       trackKey: song.trackKey ?? undefined,
       albumName: song.albumName ?? undefined,
-      sourceDuration: song.sourceDuration ?? undefined,
     };
   }
 

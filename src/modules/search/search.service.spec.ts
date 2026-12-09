@@ -60,7 +60,7 @@ describe('SearchService', () => {
         source: 'ytm',
       },
     ]);
-    expect(ytMusicService.searchSongs).toHaveBeenCalledWith('tum hi ho', 10);
+    expect(ytMusicService.searchSongs).toHaveBeenCalledWith('tum hi ho', 15);
   });
 
   it('joins multiple artists and drops implausible known durations', async () => {
@@ -75,6 +75,18 @@ describe('SearchService', () => {
 
     expect(results.map((item) => item.youtubeId)).toEqual(['ok', 'unknown']);
     expect(results[0].artistName).toBe('A, B');
+  });
+
+  it('over-fetches so the duration filter cannot starve a limit-1 page', async () => {
+    ytMusicService.searchSongs.mockResolvedValue([
+      candidate({ videoId: 'short', durationSec: 12 }),
+      candidate({ videoId: 'good', durationSec: 200 }),
+    ]);
+
+    const results = await service.search('q', 1);
+
+    expect(results.map((item) => item.youtubeId)).toEqual(['good']);
+    expect(ytMusicService.searchSongs).toHaveBeenCalledWith('q', 6);
   });
 
   it('returns an empty array when YTM finds nothing', async () => {

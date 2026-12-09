@@ -4,6 +4,7 @@ import { Innertube } from 'youtubei.js';
 import { buildLastFmTrackId, LastFmTrackMetadata } from './lastfm.service';
 
 const YTMUSIC_TIMEOUT_MS = 8000;
+const YTMUSIC_UPNEXT_TIMEOUT_MS = 4000;
 // YouTube response headers exceed Node's 16 KB default fetch limit
 // (UND_ERR_HEADERS_OVERFLOW), so Innertube gets a large-header dispatcher.
 const YTMUSIC_MAX_HEADER_SIZE = 1024 * 1024;
@@ -310,11 +311,16 @@ export class YtMusicService implements OnModuleInit {
 
     const yt = await sessionPromise;
 
-    // A known seed video skips the text search; on failure or empty results
-    // the search-then-upNext path below still runs as a fallback.
+    // A known seed video skips the text search; on failure, timeout or
+    // empty results the search-then-upNext path below still runs as a
+    // fallback. The direct attempt has its own shorter deadline so a hang
+    // cannot eat the overall timeout before the fallback runs.
     if (seedVideoId) {
       try {
-        const direct = await yt.music.getUpNext(seedVideoId);
+        const direct = await withTimeout(
+          yt.music.getUpNext(seedVideoId),
+          YTMUSIC_UPNEXT_TIMEOUT_MS,
+        );
         const directResults = this.mapUpNextItems(
           direct,
           seedVideoId,

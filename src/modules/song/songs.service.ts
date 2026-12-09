@@ -124,7 +124,6 @@ export class SongsService {
       externalId: song.externalId ?? undefined,
       trackKey: song.trackKey ?? undefined,
       albumName: song.albumName ?? undefined,
-      sourceDuration: song.sourceDuration ?? undefined,
     };
   }
 
@@ -205,7 +204,8 @@ export class SongsService {
     const normalizedPrimaryArtistName = normalizeString(incomingNames[0]);
 
     // Path A2: youtubeId hint — direct lookup unless the id previously
-    // downloaded the wrong audio (then the hint is ignored below).
+    // downloaded the wrong audio (then the hint is ignored below). A hit
+    // returns the stored row as is; hint metadata is never synced into it.
     if (
       dto.youtubeId &&
       !this.songJobsService.getMismatchedIds().has(dto.youtubeId)
@@ -214,11 +214,6 @@ export class SongsService {
         dto.youtubeId,
       );
       if (existingByYoutubeId) {
-        await this.syncSongMetadata(
-          existingByYoutubeId,
-          dto,
-          normalizedTrackName,
-        );
         return { type: 'existing', song: existingByYoutubeId };
       }
     }
@@ -330,7 +325,8 @@ export class SongsService {
 /**
  * The app currently sends bad durations; only a plausible song length is
  * trusted as the expected duration for matching and safety checks.
- * Always whole seconds: the value feeds the integer source_duration column.
+ * Always whole seconds: the value is the in-memory expected length carried
+ * on the job for the post-download duration check.
  */
 function toSaneDuration(value: unknown): number | undefined {
   return typeof value === 'number' &&
