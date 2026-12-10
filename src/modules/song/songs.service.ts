@@ -9,6 +9,7 @@ import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ArtistService } from './artist.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
+import { extractYoutubeId } from '../../shared/utils/youtube-url.util';
 
 @Injectable()
 export class SongsService {
@@ -67,6 +68,49 @@ export class SongsService {
 
   handleWorkerCallback(dto: WorkerCallbackDto): void {
     this.songJobsService.handleWorkerCallback(dto);
+  }
+
+  /**
+   * User correction: "this is the wrong song, use this YouTube link". The
+   * SAME row keeps its id (playlists/history intact); the worker downloads
+   * the new video and swaps youtube_id/r2_key/duration/match_source on it.
+   */
+  async correctSong(
+    songId: string,
+    url: string,
+  ): Promise<
+    { changed: false } | { changed: true; type: 'job'; jobId: string }
+  > {
+    const youtubeId = extractYoutubeId(url);
+    if (!youtubeId) {
+      throw new HttpException(
+        "That doesn't look like a YouTube link.",
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const song = await this.songCatalogService.findById(songId);
+    if (!song) {
+      throw new HttpException('Song not found', HttpStatus.NOT_FOUND);
+    }
+
+    if (song.youtubeId === youtubeId) {
+      return { changed: false };
+    }
+
+    const other = await this.songCatalogService.findByYoutubeId(youtubeId);
+    if (other) {
+      throw new HttpException(
+        {
+          message: 'Another song already uses this video.',
+          existingSongId: other.id,
+        },
+        HttpStatus.CONFLICT,
+      );
+    }
+
+    const job = await this.songJobsService.createReplaceJob(song, youtubeId);
+    return { changed: true, type: 'job', jobId: job.youtubeId };
   }
 
   // ─── Private helpers ─────────────────────────────────────────────────────

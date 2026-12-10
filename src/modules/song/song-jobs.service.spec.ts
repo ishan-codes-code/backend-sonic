@@ -516,3 +516,51 @@ describe('SongJobsService.getMismatchedIds', () => {
     expect(service.getMismatchedIds()).toEqual(new Set());
   });
 });
+
+describe('SongJobsService.createReplaceJob', () => {
+  const NEW_ID = 'newvideo123';
+
+  it('builds a replace job from the stored row with no expected duration', async () => {
+    const { service, httpService } = createService();
+    const song = makeSong();
+
+    const res = await service.createReplaceJob(song, NEW_ID);
+
+    expect(res).toEqual({ youtubeId: NEW_ID });
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    const payload = httpService.post.mock.calls[0][1];
+    expect(payload).toMatchObject({
+      youtubeId: NEW_ID,
+      trackName: 'Track',
+      artistName: 'Artist',
+      youtubeTitle: 'Track',
+      matchSource: 'user_correction',
+      replaceSongId: 'song-id-1',
+    });
+    expect(payload).not.toHaveProperty('sourceDuration');
+    expect(payload.webhookUrl).toBe('http://api/song/worker-callback');
+  });
+
+  it('clears a previous failure for the new id before creating the job', async () => {
+    const { service, httpService } = createService();
+    (service as any).failedJobsById.add(NEW_ID);
+    (service as any).failedMessages.set(NEW_ID, DOWNLOAD_FAILED_GENERAL);
+
+    const res = await service.createReplaceJob(makeSong(), NEW_ID);
+
+    expect(res).toEqual({ youtubeId: NEW_ID });
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect((service as any).failedJobsById.has(NEW_ID)).toBe(false);
+  });
+
+  it('returns the same job id for a pending job without re-POSTing', async () => {
+    const { service, httpService } = createService();
+    await service.createReplaceJob(makeSong(), NEW_ID);
+    httpService.post.mockClear();
+
+    const res = await service.createReplaceJob(makeSong(), NEW_ID);
+
+    expect(res).toEqual({ youtubeId: NEW_ID });
+    expect(httpService.post).not.toHaveBeenCalled();
+  });
+});

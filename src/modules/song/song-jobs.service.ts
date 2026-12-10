@@ -29,6 +29,13 @@ export interface ProcessJobData {
   matchSource?: 'ytm_hint' | 'ytm_search' | 'data_api' | 'user_correction';
   normalizedTrackName: string;
   normalizedArtistName: string;
+  /**
+   * Set for user-correction replace jobs: the worker downloads `youtubeId`
+   * and swaps it into the EXISTING row with this id (keeping playlists and
+   * history), instead of creating a new row. Survives the API -> worker POST
+   * and the busy/pending paths unchanged.
+   */
+  replaceSongId?: string;
   /** Injected by the API — the worker POSTs a callback to this URL on job completion or failure. */
   webhookUrl?: string;
 }
@@ -514,6 +521,24 @@ export class SongJobsService {
       trackKey: song.trackKey ?? undefined,
       albumName: song.albumName ?? undefined,
     };
+  }
+
+  /**
+   * Queue a user-correction replace job: download `newYoutubeId` and swap it
+   * into the existing row. Clears any previous failure for the new id (the
+   * user explicitly retried it). Returns the existing job id when the same
+   * download is already pending/busy instead of re-POSTing the worker.
+   */
+  async createReplaceJob(song: Song, newYoutubeId: string) {
+    const data: ProcessJobData = {
+      ...this.rebuildJobData(song),
+      youtubeId: newYoutubeId,
+      youtubeTitle: song.trackName,
+      matchSource: 'user_correction',
+      replaceSongId: song.id,
+    };
+    this.clearFailure(newYoutubeId);
+    return this.createProcessJob(data);
   }
 
   private markFailedJob(

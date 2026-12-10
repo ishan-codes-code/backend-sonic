@@ -137,6 +137,7 @@ Download reliability notes:
 - `POST /songs/play`: Unified playback (returns ready URL or job ID). Accepts `{ songId }` or `{ trackName, artistName, albumName?, duration?, image?, externalId?/trackKey?/youtubeId? (at least one) }`; a usable `youtubeId` hint skips matching and downloads that video directly.
 - `GET /songs/job/:jobId`: Polling song processing status.
 - `GET /songs/getAll`: Listing global catalog.
+- `POST /song/:id/correct` (body `{ url }`, YouTube link or bare id): user correction — downloads the video and swaps it into the SAME song row (playlists/history intact, no duration check). `200 { changed: false }` when the link matches the current video; `201 { changed: true, type: 'job', jobId }` when a replace job was queued (poll `GET /song/job/:jobId`); `400` for a non-YouTube link; `404` for an unknown song; `409 { message, existingSongId }` when another row uses that video. The worker job carries `replaceSongId`; stream URLs are cached by `r2Key` so the swap invalidates them.
 
 ### Playlists
 - `POST /playlist/create`: Create new playlist.

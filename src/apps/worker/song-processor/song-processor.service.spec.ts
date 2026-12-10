@@ -23,20 +23,28 @@ afterEach(() => {
 
 function createService(deps: {
   findByYoutubeId?: jest.Mock;
+  findById?: jest.Mock;
   songFileExists?: jest.Mock;
   downloadAudio?: jest.Mock;
+  deleteAudio?: jest.Mock;
   create?: jest.Mock;
   updateR2Key?: jest.Mock;
+  replaceAudio?: jest.Mock;
+  countByR2Key?: jest.Mock;
   linkArtistsToSong?: jest.Mock;
 }) {
   const songFilesService = {
     downloadAudio:
       deps.downloadAudio ?? jest.fn().mockResolvedValue({ success: true }),
+    deleteAudio: deps.deleteAudio ?? jest.fn().mockResolvedValue(undefined),
   };
   const songCatalogService = {
     findByYoutubeId: deps.findByYoutubeId ?? jest.fn(),
+    findById: deps.findById ?? jest.fn(),
     create: deps.create ?? jest.fn(),
     updateR2Key: deps.updateR2Key ?? jest.fn(),
+    replaceAudio: deps.replaceAudio ?? jest.fn(),
+    countByR2Key: deps.countByR2Key ?? jest.fn().mockResolvedValue(0),
   };
   const songStreamService = {
     songFileExists: deps.songFileExists ?? jest.fn(),
@@ -512,5 +520,169 @@ describe('SongProcessorService abort timeout', () => {
     expect(service.getRetryAfterForJob('a')).toBe(60);
     expect(service.getRetryAfterForJob('w1')).toBe(60);
     expect(service.getRetryAfterForJob('w2')).toBe(105);
+  });
+});
+
+describe('SongProcessorService replace branch', () => {
+  const NEW_ID = 'newvideo123';
+  const OLD_KEY = 'songs/oldvid.m4a';
+  const NEW_KEY = `songs/${NEW_ID}.m4a`;
+
+  function replaceJob(overrides: Record<string, unknown> = {}) {
+    return {
+      ...JOB,
+      youtubeId: NEW_ID,
+      youtubeTitle: 'Track',
+      matchSource: 'user_correction',
+      replaceSongId: 'song-id-1',
+      ...overrides,
+    };
+  }
+
+  function targetRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'song-id-1',
+      youtubeId: 'oldvid',
+      r2Key: OLD_KEY,
+      ...overrides,
+    };
+  }
+
+  it('success swaps the row and deletes the old object only', async () => {
+    const {
+      service,
+      songFilesService,
+      songCatalogService,
+      songStreamService,
+      artistService,
+    } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+
+    await expect(
+      (service as any).processJob(replaceJob()),
+    ).resolves.toBeUndefined();
+
+    expect(songFilesService.downloadAudio).toHaveBeenCalledWith(NEW_ID, {
+      signal: undefined,
+    });
+    expect(songFilesService.downloadAudio.mock.calls[0][1]).not.toHaveProperty(
+      'expectedDuration',
+    );
+    expect(songCatalogService.replaceAudio).toHaveBeenCalledWith('song-id-1', {
+      youtubeId: NEW_ID,
+      r2Key: NEW_KEY,
+      duration: 200,
+      matchSource: 'user_correction',
+      youtubeTitle: 'Track',
+    });
+    expect(songFilesService.deleteAudio).toHaveBeenCalledTimes(1);
+    expect(songFilesService.deleteAudio).toHaveBeenCalledWith(OLD_KEY);
+    expect(songStreamService.songFileExists).toHaveBeenCalledWith(NEW_KEY);
+    expect(artistService.linkArtistsToSong).not.toHaveBeenCalled();
+    expect(songCatalogService.create).not.toHaveBeenCalled();
+  });
+
+  it('download failure leaves the row unchanged and deletes nothing', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest.fn().mockRejectedValue(new Error('yt-dlp down')),
+    });
+
+    await expect((service as any).processJob(replaceJob())).rejects.toThrow(
+      'yt-dlp down',
+    );
+
+    expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
+    expect(songCatalogService.countByR2Key).not.toHaveBeenCalled();
+    expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
+  });
+
+  it('update failure deletes the new object and keeps the old', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      replaceAudio: jest
+        .fn()
+        .mockRejectedValue(new Error('duplicate key value')),
+    });
+
+    await expect((service as any).processJob(replaceJob())).rejects.toThrow(
+      'duplicate key value',
+    );
+
+    expect(songCatalogService.countByR2Key).toHaveBeenCalledWith(NEW_KEY);
+    expect(songFilesService.deleteAudio).toHaveBeenCalledTimes(1);
+    expect(songFilesService.deleteAudio).toHaveBeenCalledWith(NEW_KEY);
+  });
+
+  it('keeps an object that is still referenced by a row', async () => {
+    const { service, songFilesService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      countByR2Key: jest.fn().mockResolvedValue(1),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+
+    await expect(
+      (service as any).processJob(replaceJob()),
+    ).resolves.toBeUndefined();
+
+    expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
+  });
+
+  it('old-object delete failure does not fail the job', async () => {
+    const { service, songFilesService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      deleteAudio: jest.fn().mockRejectedValue(new Error('R2 down')),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+
+    await expect(
+      (service as any).processJob(replaceJob()),
+    ).resolves.toBeUndefined();
+
+    expect(songFilesService.deleteAudio).toHaveBeenCalledWith(OLD_KEY);
+  });
+
+  it('idempotent retry returns early when already applied', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest
+        .fn()
+        .mockResolvedValue(targetRow({ youtubeId: NEW_ID, r2Key: NEW_KEY })),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+
+    await expect(
+      (service as any).processJob(replaceJob()),
+    ).resolves.toBeUndefined();
+
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
+    expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
+    expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
+  });
+
+  it('missing target throws without downloading', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest.fn().mockResolvedValue(null),
+    });
+
+    await expect((service as any).processJob(replaceJob())).rejects.toThrow(
+      'Correction target song not found',
+    );
+
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
+    expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,24 @@
-import { BadRequestException, Body, Controller, Get, Headers, HttpCode, HttpStatus, Logger, Param, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Logger,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { SongsService } from './songs.service';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
-import { PlaySongDto, WorkerCallbackDto } from './dto/song.dto';
+import { CorrectSongDto, PlaySongDto, WorkerCallbackDto } from './dto/song.dto';
 import { ConfigService } from '@nestjs/config';
 import { PlaybackSessionService } from '../playback-session/playback-session.service';
 import { GetCurrentUser } from '../../infrastructure/common/decorators/get-current-user.decorator';
@@ -65,6 +81,28 @@ export class SongsController {
       return { ...status, playbackToken };
     }
     return status;
+  }
+
+  /**
+   * POST /song/:id/correct
+   *
+   * User correction ("this is the wrong song, use this YouTube link").
+   * Queues a replace job that swaps the audio on the SAME song row.
+   * 200 { changed: false } when the link matches the current video;
+   * 201 { changed: true, type: 'job', jobId } when a job was queued
+   * (poll GET /song/job/:jobId); 400 for a non-YouTube link;
+   * 404 for an unknown song; 409 when another row uses that video.
+   */
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/correct')
+  async correctSong(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CorrectSongDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.songsService.correctSong(id, dto.url);
+    res.status(result.changed ? HttpStatus.CREATED : HttpStatus.OK);
+    return result;
   }
 
   /**

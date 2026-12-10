@@ -282,6 +282,11 @@ export class SongProcessorService {
     data: ProcessJobData,
     signal?: AbortSignal,
   ): Promise<void> {
+    if (data.replaceSongId) {
+      await this.processReplaceJob(data, signal);
+      return;
+    }
+
     signal?.throwIfAborted();
     const { youtubeId } = data;
 
@@ -372,6 +377,101 @@ export class SongProcessorService {
     this.logger.log(
       `Song processing finished for youtubeId=${youtubeId} | songId=${song.id}`,
     );
+  }
+
+  /**
+   * User-correction replace: download the new video, then swap it into the
+   * EXISTING row (same id, artists untouched). The old audio stays usable
+   * until the swap succeeds; any failure leaves the row unchanged.
+   */
+  private async processReplaceJob(
+    data: ProcessJobData,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    const { youtubeId } = data;
+    const replaceSongId = data.replaceSongId!;
+
+    const target = await this.songCatalogService.findById(replaceSongId);
+    if (!target) {
+      throw new Error(
+        `Correction target song not found (songId=${replaceSongId})`,
+      );
+    }
+
+    // Idempotent retry: already swapped and the file is there.
+    if (target.youtubeId === youtubeId && target.r2Key) {
+      const exists = await this.songFileExistsOrThrow(target.r2Key);
+      if (exists) {
+        this.logger.log(`Correction already applied for songId=${target.id}`);
+        return;
+      }
+      this.logger.log(
+        `Correction re-downloading missing file for songId=${target.id}`,
+      );
+    }
+
+    // No expected duration: the user explicitly chose this video.
+    this.logger.log(
+      `Downloading replacement audio for songId=${target.id} youtubeId=${youtubeId}`,
+    );
+    const result = await this.songFilesService.downloadAudio(youtubeId, {
+      signal,
+    });
+
+    // An aborted job saves nothing: no DB write below may run after an abort.
+    signal?.throwIfAborted();
+
+    const oldR2Key = target.r2Key;
+    try {
+      await this.songCatalogService.replaceAudio(target.id, {
+        youtubeId,
+        r2Key: result.r2Key,
+        duration: result.duration,
+        matchSource: 'user_correction',
+        youtubeTitle: data.youtubeTitle,
+      });
+    } catch (err) {
+      // The swap failed (e.g. another row took the id meanwhile): remove
+      // the newly uploaded object when nothing references it, then rethrow
+      // so the job fails and the old audio keeps working.
+      await this.deleteUnreferencedR2Key(result.r2Key);
+      throw err;
+    }
+
+    // The swap succeeded: drop the old object when it differs and nothing
+    // else references it. Best effort — never fails the job.
+    if (oldR2Key && oldR2Key !== result.r2Key) {
+      await this.deleteUnreferencedR2Key(oldR2Key);
+    }
+
+    const exists = await this.songFileExistsOrThrow(result.r2Key);
+
+    if (!exists) {
+      throw new Error(
+        `Storage file missing after upload for r2Key=${result.r2Key}`,
+      );
+    }
+
+    this.logger.log(
+      `Song correction finished for songId=${target.id} youtubeId=${youtubeId}`,
+    );
+  }
+
+  /** Delete an r2_key only when no row references it. Never throws. */
+  private async deleteUnreferencedR2Key(r2Key: string): Promise<void> {
+    try {
+      const refs = await this.songCatalogService.countByR2Key(r2Key);
+      if (refs > 0) {
+        this.logger.log(`Keeping ${r2Key}: still referenced by ${refs} row(s)`);
+        return;
+      }
+      await this.songFilesService.deleteAudio(r2Key);
+    } catch (err) {
+      this.logger.warn(
+        `Best-effort delete of ${r2Key} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
