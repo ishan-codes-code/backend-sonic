@@ -1,5 +1,5 @@
 import { HttpStatus } from '@nestjs/common';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { localSongFileExists } from '../../infrastructure/storage/local-storage';
 import { SongStreamService } from './song-stream.service';
 import {
@@ -561,6 +561,58 @@ describe('SongJobsService.createReplaceJob', () => {
     const res = await service.createReplaceJob(makeSong(), NEW_ID);
 
     expect(res).toEqual({ youtubeId: NEW_ID });
+    expect(httpService.post).not.toHaveBeenCalled();
+  });
+
+  it('rejects with 409 when a normal job already holds the new id', async () => {
+    const { service, httpService } = createService();
+    await service.createProcessJob(makeJobData({ youtubeId: NEW_ID }));
+    httpService.post.mockClear();
+
+    const err = await service
+      .createReplaceJob(makeSong(), NEW_ID)
+      .catch((e) => e);
+
+    expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
+    expect(err.getResponse()).toEqual({
+      message: 'This video is already being downloaded by another job.',
+    });
+    expect(httpService.post).not.toHaveBeenCalled();
+  });
+
+  it("rejects with 409 when another song's replace already holds the new id", async () => {
+    const { service, httpService } = createService();
+    await service.createReplaceJob(makeSong({ id: 'song-other' }), NEW_ID);
+    httpService.post.mockClear();
+
+    const err = await service
+      .createReplaceJob(makeSong({ id: 'song-id-1' }), NEW_ID)
+      .catch((e) => e);
+
+    expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
+    expect(httpService.post).not.toHaveBeenCalled();
+  });
+
+  it('rejects with 409 when a busy job of another operation holds the new id', async () => {
+    const { service, httpService } = createService({
+      httpService: {
+        post: jest.fn().mockReturnValue(
+          throwError(() => ({
+            response: { status: 429, data: { retryAfter: 15 } },
+          })),
+        ),
+      },
+    });
+    await service.createProcessJob(makeJobData({ youtubeId: NEW_ID }));
+    // Let the 429 handler move the job from pending to busy.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    httpService.post.mockClear();
+
+    const err = await service
+      .createReplaceJob(makeSong(), NEW_ID)
+      .catch((e) => e);
+
+    expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
     expect(httpService.post).not.toHaveBeenCalled();
   });
 });

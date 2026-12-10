@@ -527,9 +527,22 @@ export class SongJobsService {
    * Queue a user-correction replace job: download `newYoutubeId` and swap it
    * into the existing row. Clears any previous failure for the new id (the
    * user explicitly retried it). Returns the existing job id when the same
-   * download is already pending/busy instead of re-POSTing the worker.
+   * replace is already pending/busy instead of re-POSTing the worker.
+   * Rejects with 409 when a DIFFERENT operation (a normal download or a
+   * replace for another song) already holds the id: sharing that job would
+   * report success without ever applying this correction.
    */
   async createReplaceJob(song: Song, newYoutubeId: string) {
+    this.removeExpiredPendingJob(newYoutubeId);
+    const inFlight =
+      this.pendingJobs.get(newYoutubeId) ??
+      this.busyJobs.get(newYoutubeId)?.data;
+    if (inFlight && (inFlight.replaceSongId ?? null) !== song.id) {
+      throw new HttpException(
+        { message: 'This video is already being downloaded by another job.' },
+        HttpStatus.CONFLICT,
+      );
+    }
     const data: ProcessJobData = {
       ...this.rebuildJobData(song),
       youtubeId: newYoutubeId,

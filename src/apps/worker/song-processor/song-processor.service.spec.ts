@@ -1,3 +1,4 @@
+import { HttpStatus } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { localSongFileExists } from '../../../infrastructure/storage/local-storage';
 import { SongStreamService } from '../../../modules/song/song-stream.service';
@@ -327,6 +328,69 @@ describe('SongProcessorService retry after failure', () => {
   });
 });
 
+describe('SongProcessorService conflicting queue operations', () => {
+  it('rejects a replace that conflicts with a queued normal job', async () => {
+    const { service } = createService({
+      // Keep the background job quiet: file already exists so it exits early.
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+    const first = await service.handle(JOB as any);
+    expect(first.status).toBe('active');
+
+    const err = await service
+      .handle({ ...JOB, replaceSongId: 'song-id-1' } as any)
+      .catch((e) => e);
+
+    expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
+    expect((service as any).queue).toHaveLength(1);
+  });
+
+  it('rejects a normal job that conflicts with a queued replace', async () => {
+    const { service } = createService({
+      // Keep the background job quiet: correction already applied.
+      findById: jest.fn().mockResolvedValue({
+        id: 'song-id-1',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+    const first = await service.handle({
+      ...JOB,
+      replaceSongId: 'song-id-1',
+    } as any);
+    expect(first.status).toBe('active');
+
+    const err = await service.handle(JOB as any).catch((e) => e);
+
+    expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
+    expect((service as any).queue).toHaveLength(1);
+  });
+
+  it('still merges a repeated replace for the same song', async () => {
+    const { service } = createService({
+      findById: jest.fn().mockResolvedValue({
+        id: 'song-id-1',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+    const job = { ...JOB, replaceSongId: 'song-id-1' } as any;
+    const first = await service.handle(job);
+    expect(first.status).toBe('active');
+
+    const again = await service.handle({ ...job });
+    expect(again.status).toBe('active');
+    expect((service as any).queue).toHaveLength(1);
+  });
+});
+
 describe('isUniqueViolation', () => {
   it.each([
     ['driver code', { code: '23505' }, true],
@@ -608,6 +672,8 @@ describe('SongProcessorService replace branch', () => {
       downloadAudio: jest
         .fn()
         .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      // Pre-swap verification passes so the failure happens in replaceAudio.
+      songFileExists: jest.fn().mockResolvedValue(true),
       replaceAudio: jest
         .fn()
         .mockRejectedValue(new Error('duplicate key value')),
@@ -670,6 +736,24 @@ describe('SongProcessorService replace branch', () => {
 
     expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
     expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
+    expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
+  });
+
+  it('missing file after upload fails before the swap, row and old audio intact', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      songFileExists: jest.fn().mockResolvedValue(false),
+    });
+
+    await expect((service as any).processJob(replaceJob())).rejects.toThrow(
+      'Storage file missing after upload',
+    );
+
+    expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
+    expect(songCatalogService.countByR2Key).not.toHaveBeenCalled();
     expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
   });
 

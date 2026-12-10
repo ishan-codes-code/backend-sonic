@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
@@ -106,6 +106,16 @@ export class SongProcessorService {
 
     const existing = this.queue.find((item) => item.data.youtubeId === data.youtubeId);
     if (existing) {
+      // A replace and a normal download for the same video are different
+      // operations: merging them would run one and report the other done.
+      if (
+        (existing.data.replaceSongId ?? null) !== (data.replaceSongId ?? null)
+      ) {
+        throw new HttpException(
+          'Conflicting job already queued for this video',
+          HttpStatus.CONFLICT,
+        );
+      }
       this.logger.log(
         `Already in queue with status=${existing.status} for youtubeId=${data.youtubeId}`,
       );
@@ -422,6 +432,15 @@ export class SongProcessorService {
     // An aborted job saves nothing: no DB write below may run after an abort.
     signal?.throwIfAborted();
 
+    // Fatal check BEFORE the swap: a missing file must fail the job while
+    // the row and the old audio are still intact.
+    const exists = await this.songFileExistsOrThrow(result.r2Key);
+    if (!exists) {
+      throw new Error(
+        `Storage file missing after upload for r2Key=${result.r2Key}`,
+      );
+    }
+
     const oldR2Key = target.r2Key;
     try {
       await this.songCatalogService.replaceAudio(target.id, {
@@ -443,14 +462,6 @@ export class SongProcessorService {
     // else references it. Best effort — never fails the job.
     if (oldR2Key && oldR2Key !== result.r2Key) {
       await this.deleteUnreferencedR2Key(oldR2Key);
-    }
-
-    const exists = await this.songFileExistsOrThrow(result.r2Key);
-
-    if (!exists) {
-      throw new Error(
-        `Storage file missing after upload for r2Key=${result.r2Key}`,
-      );
     }
 
     this.logger.log(
