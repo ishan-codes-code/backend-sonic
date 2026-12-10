@@ -21,6 +21,7 @@ import {
   getLocalSongPath,
   isValidYoutubeId,
   openValidatedMusicDir,
+  parseLocalR2Key,
   renameInMusicDir,
   unlinkInMusicDir,
 } from '../../infrastructure/storage/local-storage';
@@ -280,6 +281,32 @@ export class SongFilesService implements OnModuleInit {
     }
 
     this.ytDlpWrap = new YTDlpWrap(binaryPath);
+  }
+
+  /**
+   * Delete one stored audio object by r2_key in either storage mode.
+   * Idempotent: an already-missing object is success, like R2 deletes.
+   */
+  async deleteAudio(r2Key: string): Promise<void> {
+    if (this.configService.get<string>('STORAGE_MODE') === 'local') {
+      const youtubeId = parseLocalR2Key(r2Key);
+      if (!youtubeId) {
+        throw new Error(`Invalid r2 key: ${r2Key}`);
+      }
+      const handle = openValidatedMusicDir();
+      try {
+        try {
+          unlinkInMusicDir(handle, `${youtubeId}.m4a`);
+        } catch (err: any) {
+          if (err?.code === 'ENOENT') return;
+          throw err;
+        }
+      } finally {
+        closeValidatedMusicDir(handle);
+      }
+      return;
+    }
+    await this.r2Service.deleteFile(r2Key);
   }
 
   async downloadAudio(

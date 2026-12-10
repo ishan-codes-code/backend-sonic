@@ -50,13 +50,13 @@ export class SongStreamService implements OnModuleDestroy {
       throw new HttpException('Song not found', HttpStatus.NOT_FOUND);
     }
 
-    const streamUrl = await this.getCachedOrFreshUrl(songId, song.r2Key);
+    const streamUrl = await this.getCachedOrFreshUrl(song.r2Key);
 
     return { type: 'ready', streamUrl, song };
   }
 
   async getStreamUrlForSong(song: Song): Promise<string> {
-    return this.getCachedOrFreshUrl(song.id, song.r2Key);
+    return this.getCachedOrFreshUrl(song.r2Key);
   }
 
   /**
@@ -74,7 +74,11 @@ export class SongStreamService implements OnModuleDestroy {
 
   // ─── Internal helpers ───────────────────────────────────────────────────
 
-  async getCachedOrFreshUrl(songId: string, r2Key: string): Promise<string> {
+  /**
+   * Keyed by r2Key (unique per song): after a user-correction audio swap the
+   * row points at a new key, so the old signed URL is never served stale.
+   */
+  async getCachedOrFreshUrl(r2Key: string): Promise<string> {
     if (this.isLocalMode()) {
       // Local URLs embed the per-request API base, so they must never be
       // cached across requests. Return the relative stream path instead.
@@ -85,17 +89,22 @@ export class SongStreamService implements OnModuleDestroy {
       return `/stream/${youtubeId}`;
     }
 
-    const cached = this.urlCache.get(songId);
+    const cached = this.urlCache.get(r2Key);
 
     if (cached && Date.now() < cached.expiresAt) {
-      this.logger.debug(`Cache HIT for songId=${songId}`);
+      this.logger.debug(`Cache HIT for r2Key=${r2Key}`);
       return cached.url;
     }
 
-    this.logger.debug(`Cache MISS for songId=${songId} — fetching fresh signed URL`);
+    this.logger.debug(
+      `Cache MISS for r2Key=${r2Key} — fetching fresh signed URL`,
+    );
     const url = await this.r2Service.getSignedUrl(r2Key);
 
-    this.urlCache.set(songId, { url, expiresAt: Date.now() + STREAM_URL_TTL_MS });
+    this.urlCache.set(r2Key, {
+      url,
+      expiresAt: Date.now() + STREAM_URL_TTL_MS,
+    });
     return url;
   }
 

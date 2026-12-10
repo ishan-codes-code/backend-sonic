@@ -59,3 +59,25 @@ describe('SongStreamService.songFileExists', () => {
     await expect(service.songFileExists('songs/a.m4a')).rejects.toBe(failure);
   });
 });
+
+describe('SongStreamService.getCachedOrFreshUrl', () => {
+  it('caches by r2Key so a swap yields a fresh URL', async () => {
+    const { service, r2Service } = createService('r2');
+    r2Service.getSignedUrl = jest
+      .fn()
+      .mockResolvedValueOnce('https://signed/old')
+      .mockResolvedValueOnce('https://signed/new');
+
+    await expect(service.getCachedOrFreshUrl('songs/old.m4a')).resolves.toBe(
+      'https://signed/old',
+    );
+    await expect(service.getCachedOrFreshUrl('songs/old.m4a')).resolves.toBe(
+      'https://signed/old',
+    );
+    await expect(service.getCachedOrFreshUrl('songs/new.m4a')).resolves.toBe(
+      'https://signed/new',
+    );
+    expect(r2Service.getSignedUrl).toHaveBeenCalledTimes(2);
+    expect(r2Service.getSignedUrl).toHaveBeenCalledWith('songs/new.m4a');
+  });
+});

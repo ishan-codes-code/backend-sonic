@@ -59,6 +59,7 @@ function createService(overrides: any = {}) {
   const songJobsService = {
     clearFailure: jest.fn(),
     createProcessJob: jest.fn().mockResolvedValue({ youtubeId: 'yt123' }),
+    createReplaceJob: jest.fn(),
     getBusyJobByNames: jest.fn().mockReturnValue(null),
     getMismatchedIds: jest.fn().mockReturnValue(new Set()),
     ...overrides.songJobsService,
@@ -498,5 +499,82 @@ describe('SongsService.play youtubeId hint', () => {
       youtubeResolverService.resolveFromTrackAndArtist,
     ).not.toHaveBeenCalled();
     expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
+  });
+});
+
+describe('SongsService.correctSong', () => {
+  const NEW_ID = 'newvideo123';
+
+  it('400s when the url is not a YouTube link', async () => {
+    const { service } = createService();
+
+    const error = await service
+      .correctSong('song-id-1', 'https://example.com/nope')
+      .catch((err) => err);
+
+    expect(error.status).toBe(400);
+    expect(error.message).toBe("That doesn't look like a YouTube link.");
+  });
+
+  it('404s when the song does not exist', async () => {
+    const { service, songCatalogService } = createService();
+    songCatalogService.findById.mockResolvedValue(null);
+
+    const error = await service
+      .correctSong('missing-id', `https://youtu.be/${NEW_ID}`)
+      .catch((err) => err);
+
+    expect(error.status).toBe(404);
+  });
+
+  it('returns changed false when the link matches the current video', async () => {
+    const { service, songCatalogService, songJobsService } = createService();
+    songCatalogService.findById.mockResolvedValue(
+      makeSong({ youtubeId: 'yt123456789' }),
+    );
+
+    const res = await service.correctSong(
+      'song-id-1',
+      'https://www.youtube.com/watch?v=yt123456789',
+    );
+
+    expect(res).toEqual({ changed: false });
+    expect(songCatalogService.findByYoutubeId).not.toHaveBeenCalled();
+    expect(songJobsService.createReplaceJob).not.toHaveBeenCalled();
+  });
+
+  it('409s with existingSongId when another row uses the video', async () => {
+    const { service, songCatalogService, songJobsService } = createService();
+    songCatalogService.findById.mockResolvedValue(makeSong());
+    songCatalogService.findByYoutubeId.mockResolvedValue(
+      makeSong({ id: 'other-song-id' }),
+    );
+
+    const error = await service
+      .correctSong('song-id-1', `https://youtu.be/${NEW_ID}`)
+      .catch((err) => err);
+
+    expect(error.status).toBe(409);
+    expect(error.getResponse()).toEqual({
+      message: 'Another song already uses this video.',
+      existingSongId: 'other-song-id',
+    });
+    expect(songJobsService.createReplaceJob).not.toHaveBeenCalled();
+  });
+
+  it('queues a replace job and returns the job contract', async () => {
+    const { service, songCatalogService, songJobsService } = createService();
+    const song = makeSong();
+    songCatalogService.findById.mockResolvedValue(song);
+    songCatalogService.findByYoutubeId.mockResolvedValue(null);
+    songJobsService.createReplaceJob.mockResolvedValue({ youtubeId: NEW_ID });
+
+    const res = await service.correctSong(
+      'song-id-1',
+      `https://youtu.be/${NEW_ID}?si=abc`,
+    );
+
+    expect(songJobsService.createReplaceJob).toHaveBeenCalledWith(song, NEW_ID);
+    expect(res).toEqual({ changed: true, type: 'job', jobId: NEW_ID });
   });
 });

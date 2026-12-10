@@ -840,3 +840,79 @@ describe('download temp parent validation', () => {
     }
   });
 });
+
+describe('SongFilesService.deleteAudio', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function r2ModeService() {
+    const r2Service = { deleteFile: jest.fn().mockResolvedValue(undefined) };
+    const configService = { get: () => undefined } as any;
+    return {
+      service: new SongFilesService(r2Service as any, configService),
+      r2Service,
+    };
+  }
+
+  function localModeService() {
+    const configService = {
+      get: (key: string) => (key === 'STORAGE_MODE' ? 'local' : undefined),
+    } as any;
+    return new SongFilesService({} as any, configService);
+  }
+
+  it('delegates to R2Service.deleteFile in r2 mode', async () => {
+    const { service, r2Service } = r2ModeService();
+
+    await service.deleteAudio('songs/a.m4a');
+
+    expect(r2Service.deleteFile).toHaveBeenCalledWith('songs/a.m4a');
+  });
+
+  it('unlinks the validated local file in local mode', async () => {
+    const storage = jest.requireActual(
+      '../../infrastructure/storage/local-storage',
+    );
+    const handle = { dir: '/tmp/fake-music' } as any;
+    const openSpy = jest
+      .spyOn(storage, 'openValidatedMusicDir')
+      .mockReturnValue(handle);
+    const unlinkSpy = jest
+      .spyOn(storage, 'unlinkInMusicDir')
+      .mockImplementation(() => {});
+    const closeSpy = jest
+      .spyOn(storage, 'closeValidatedMusicDir')
+      .mockImplementation(() => {});
+
+    await localModeService().deleteAudio('songs/vid1.m4a');
+
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(unlinkSpy).toHaveBeenCalledWith(handle, 'vid1.m4a');
+    expect(closeSpy).toHaveBeenCalledWith(handle);
+  });
+
+  it('treats a missing local file as success', async () => {
+    const storage = jest.requireActual(
+      '../../infrastructure/storage/local-storage',
+    );
+    jest.spyOn(storage, 'openValidatedMusicDir').mockReturnValue({} as any);
+    jest.spyOn(storage, 'unlinkInMusicDir').mockImplementation(() => {
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    });
+    const closeSpy = jest
+      .spyOn(storage, 'closeValidatedMusicDir')
+      .mockImplementation(() => {});
+
+    await expect(
+      localModeService().deleteAudio('songs/vid1.m4a'),
+    ).resolves.toBeUndefined();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an invalid r2 key in local mode', async () => {
+    await expect(localModeService().deleteAudio('nope')).rejects.toThrow(
+      'Invalid r2 key: nope',
+    );
+  });
+});

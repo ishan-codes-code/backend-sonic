@@ -110,6 +110,13 @@ function hasValue(value: unknown): boolean {
 }
 
 
+export class CorrectSongDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  url!: string;
+}
+
 export class WorkerCallbackDto {
   @IsString()
   @IsNotEmpty()
