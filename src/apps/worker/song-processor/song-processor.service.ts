@@ -24,6 +24,15 @@ export interface QueueItem {
 }
 
 /**
+ * Per-job mutable state for the replace flow: set once the swap has
+ * committed, so a timeout that lands during later cleanup is not reported
+ * as a failed job. The normal path never touches this.
+ */
+export interface ReplaceJobState {
+  swapCommitted: boolean;
+}
+
+/**
  * True when the error is a unique violation, whether raised directly by the
  * driver or wrapped (drizzle-orm raises DrizzleQueryError with the driver
  * error in `cause`, so checking only the outer message misses it). Walks
@@ -170,14 +179,21 @@ export class SongProcessorService {
       timedOut = true;
       controller.abort();
     }, this.JOB_TIMEOUT_MS);
+    const replaceState: ReplaceJobState = { swapCommitted: false };
 
     try {
-      await this.processJob(data, controller.signal);
+      await this.processJob(data, controller.signal, replaceState);
 
       // A timeout always ends as failed, never completed — even if the abort
       // landed after the file was fully stored (the file is left in place so
-      // a retry can find it).
-      if (timedOut || controller.signal.aborted) {
+      // a retry can find it). Exception: a replace whose swap already
+      // committed has the new audio live; reporting it failed would strand a
+      // failure the user can never clear (a same-URL retry short-circuits),
+      // so it completes even if the timer fired during cleanup.
+      if (
+        !replaceState.swapCommitted &&
+        (timedOut || controller.signal.aborted)
+      ) {
         timedOut = true;
         throw new Error('Job timed out');
       }
@@ -291,9 +307,10 @@ export class SongProcessorService {
   private async processJob(
     data: ProcessJobData,
     signal?: AbortSignal,
+    replaceState?: ReplaceJobState,
   ): Promise<void> {
     if (data.replaceSongId) {
-      await this.processReplaceJob(data, signal);
+      await this.processReplaceJob(data, signal, replaceState);
       return;
     }
 
@@ -397,6 +414,7 @@ export class SongProcessorService {
   private async processReplaceJob(
     data: ProcessJobData,
     signal?: AbortSignal,
+    replaceState?: ReplaceJobState,
   ): Promise<void> {
     signal?.throwIfAborted();
     const { youtubeId } = data;
@@ -441,6 +459,10 @@ export class SongProcessorService {
       );
     }
 
+    // The storage check is async I/O: an abort that landed during it must
+    // stop the job before any DB write.
+    signal?.throwIfAborted();
+
     const oldR2Key = target.r2Key;
     try {
       await this.songCatalogService.replaceAudio(target.id, {
@@ -450,6 +472,11 @@ export class SongProcessorService {
         matchSource: 'user_correction',
         youtubeTitle: data.youtubeTitle,
       });
+      // The swap is committed from here on: later cleanup (or a timeout
+      // during it) must not flip the job to failed.
+      if (replaceState) {
+        replaceState.swapCommitted = true;
+      }
     } catch (err) {
       // The swap failed (e.g. another row took the id meanwhile): remove
       // the newly uploaded object when nothing references it, then rethrow

@@ -770,3 +770,109 @@ describe('SongProcessorService replace branch', () => {
     expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
   });
 });
+
+describe('SongProcessorService replace timeout', () => {
+  const NEW_ID = 'newvideo123';
+  const OLD_KEY = 'songs/oldvid.m4a';
+  const NEW_KEY = `songs/${NEW_ID}.m4a`;
+  const sleep = (ms: number) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
+
+  function replaceJob() {
+    return {
+      ...JOB,
+      youtubeId: NEW_ID,
+      youtubeTitle: 'Track',
+      matchSource: 'user_correction',
+      replaceSongId: 'song-id-1',
+    };
+  }
+
+  function targetRow() {
+    return { id: 'song-id-1', youtubeId: 'oldvid', r2Key: OLD_KEY };
+  }
+
+  it('aborts before the swap when the timeout fires during the storage check', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      songFileExists: jest.fn().mockImplementation(async () => {
+        await sleep(150);
+        return true;
+      }),
+    });
+    (service as any).JOB_TIMEOUT_MS = 20;
+
+    await (service as any).executeJobWithTimeout(replaceJob());
+
+    expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
+    expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
+    expect(service.getQueueStatus(NEW_ID)).toEqual({
+      status: 'failed',
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+  });
+
+  it('completes when the timeout fires during cleanup after the swap committed', async () => {
+    const { service, songCatalogService, songFilesService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest
+        .fn()
+        .mockResolvedValue({ success: true, r2Key: NEW_KEY, duration: 200 }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+      deleteAudio: jest.fn().mockImplementation(async () => {
+        await sleep(150);
+      }),
+    });
+    (service as any).JOB_TIMEOUT_MS = 20;
+
+    await (service as any).executeJobWithTimeout(replaceJob());
+
+    expect(songCatalogService.replaceAudio).toHaveBeenCalledTimes(1);
+    expect(songFilesService.deleteAudio).toHaveBeenCalledWith(OLD_KEY);
+    expect((service as any).failedJobs.has(NEW_ID)).toBe(false);
+    expect(service.getQueueStatus(NEW_ID)).toEqual({ status: 'not_found' });
+  });
+
+  it('fails with the row unchanged when the timeout fires before the swap', async () => {
+    const { service, songFilesService, songCatalogService } = createService({
+      findById: jest.fn().mockResolvedValue(targetRow()),
+      downloadAudio: jest.fn().mockImplementation(async () => {
+        await sleep(150);
+        return { success: true, r2Key: NEW_KEY, duration: 200 };
+      }),
+      songFileExists: jest.fn().mockResolvedValue(true),
+    });
+    (service as any).JOB_TIMEOUT_MS = 20;
+
+    await (service as any).executeJobWithTimeout(replaceJob());
+
+    expect(songCatalogService.replaceAudio).not.toHaveBeenCalled();
+    expect(songFilesService.deleteAudio).not.toHaveBeenCalled();
+    expect(service.getQueueStatus(NEW_ID)).toEqual({
+      status: 'failed',
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+  });
+
+  it('normal downloads still fail on timeout', async () => {
+    const { service, songCatalogService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue(null),
+      downloadAudio: jest.fn().mockImplementation(async () => {
+        await sleep(150);
+        return { success: true, r2Key: 'songs/vid123.m4a', duration: 200 };
+      }),
+    });
+    (service as any).JOB_TIMEOUT_MS = 20;
+
+    await (service as any).executeJobWithTimeout({ ...JOB });
+
+    expect(songCatalogService.create).not.toHaveBeenCalled();
+    expect(service.getQueueStatus('vid123')).toEqual({
+      status: 'failed',
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+  });
+});
