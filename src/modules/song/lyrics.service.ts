@@ -5,6 +5,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { eq, InferInsertModel, InferSelectModel } from 'drizzle-orm';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
@@ -17,12 +18,35 @@ import {
   LrclibClientService,
   LrclibTransientError,
 } from './lrclib-client.service';
-import { matchLyrics, LyricsMatchResult } from './lyrics-matcher';
+import {
+  matchLyrics,
+  LyricsMatchInput,
+  LyricsMatchResult,
+} from './lyrics-matcher';
 
 type LyricsRow = InferSelectModel<typeof schema.lyrics>;
 type LyricsInsert = InferInsertModel<typeof schema.lyrics>;
 
 const NONE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Stamp of the exact matcher inputs a cached row was fetched for. */
+export function buildMatchKey(input: {
+  title: string;
+  artist: string;
+  album?: string | null;
+  durationSec: number;
+}): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        input.title,
+        input.artist,
+        input.album ?? '',
+        input.durationSec,
+      ]),
+    )
+    .digest('hex');
+}
 
 @Injectable()
 export class LyricsService {
@@ -42,31 +66,37 @@ export class LyricsService {
       throw new NotFoundException('Song not found');
     }
 
+    const input: LyricsMatchInput & { durationSec: number } = {
+      title: song.trackName,
+      artist: (song.artists ?? []).map((a) => a.name).join(', '),
+      album: song.albumName ?? undefined,
+      durationSec: song.duration,
+    };
+    const matchKey = buildMatchKey(input);
+
     const cached = await this.findRow(songId);
-    if (cached && this.isUsable(cached, new Date(), song.duration)) {
+    if (
+      cached &&
+      cached.matchKey === matchKey &&
+      this.isUsable(cached, new Date())
+    ) {
       return toResponse(cached);
     }
 
-    const pending = this.inflight.get(songId);
+    const inflightKey = `${songId}:${matchKey}`;
+    const pending = this.inflight.get(inflightKey);
     if (pending) return pending;
 
-    const tracked = this.fetchAndStore(song).finally(() => {
-      if (this.inflight.get(songId) === tracked) {
-        this.inflight.delete(songId);
+    const tracked = this.fetchAndStore(song, input, matchKey).finally(() => {
+      if (this.inflight.get(inflightKey) === tracked) {
+        this.inflight.delete(inflightKey);
       }
     });
-    this.inflight.set(songId, tracked);
+    this.inflight.set(inflightKey, tracked);
     return tracked;
   }
 
-  /** Drop the cached lyrics so the next request re-fetches (song correction). */
-  async deleteForSong(songId: string): Promise<void> {
-    this.inflight.delete(songId);
-    await this.db.delete(schema.lyrics).where(eq(schema.lyrics.songId, songId));
-  }
-
-  private isUsable(row: LyricsRow, now: Date, songDuration: number): boolean {
-    if (row.songDuration !== songDuration) return false;
+  private isUsable(row: LyricsRow, now: Date): boolean {
     if (row.status !== 'none') return true;
     return row.expiresAt !== null && row.expiresAt.getTime() > now.getTime();
   }
@@ -78,16 +108,14 @@ export class LyricsService {
     return row ?? null;
   }
 
-  private async fetchAndStore(song: Song): Promise<LyricsResponseDto> {
-    const artist = (song.artists ?? []).map((a) => a.name).join(', ');
+  private async fetchAndStore(
+    song: Song,
+    input: LyricsMatchInput,
+    matchKey: string,
+  ): Promise<LyricsResponseDto> {
     let result: LyricsMatchResult;
     try {
-      result = await matchLyrics(this.lrclibClient, {
-        title: song.trackName,
-        artist,
-        album: song.albumName ?? undefined,
-        durationSec: song.duration,
-      });
+      result = await matchLyrics(this.lrclibClient, input);
     } catch (error) {
       if (error instanceof LrclibTransientError) {
         this.logger.warn(
@@ -100,7 +128,7 @@ export class LyricsService {
       throw error;
     }
 
-    const row = toInsertModel(song, result, new Date());
+    const row = toInsertModel(song, matchKey, result, new Date());
     await this.db.insert(schema.lyrics).values(row).onConflictDoUpdate({
       target: schema.lyrics.songId,
       set: row,
@@ -111,11 +139,11 @@ export class LyricsService {
 
 function toInsertModel(
   song: Song,
+  matchKey: string,
   result: LyricsMatchResult,
   now: Date,
 ): LyricsInsert {
   const songId = song.id;
-  const songDuration = song.duration;
   const track = result.track;
   if (result.status === 'none' || !track) {
     return {
@@ -123,7 +151,7 @@ function toInsertModel(
       status: 'none',
       syncedLines: null,
       plain: null,
-      songDuration,
+      matchKey,
       source: null,
       lrclibId: null,
       fetchedAt: now,
@@ -137,7 +165,7 @@ function toInsertModel(
       status: 'instrumental',
       syncedLines: null,
       plain: null,
-      songDuration,
+      matchKey,
       source: 'lrclib',
       lrclibId: track.id,
       fetchedAt: now,
@@ -157,7 +185,7 @@ function toInsertModel(
       status: 'synced',
       syncedLines,
       plain,
-      songDuration,
+      matchKey,
       source: 'lrclib',
       lrclibId: track.id,
       fetchedAt: now,
@@ -171,7 +199,7 @@ function toInsertModel(
       status: 'plain',
       syncedLines: null,
       plain: plainFromSource,
-      songDuration,
+      matchKey,
       source: 'lrclib',
       lrclibId: track.id,
       fetchedAt: now,
@@ -184,7 +212,7 @@ function toInsertModel(
     status: 'none',
     syncedLines: null,
     plain: null,
-    songDuration,
+    matchKey,
     source: 'lrclib',
     lrclibId: track.id,
     fetchedAt: now,

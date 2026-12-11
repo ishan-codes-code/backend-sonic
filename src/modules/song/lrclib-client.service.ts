@@ -127,7 +127,11 @@ export class LrclibClientService implements LrclibClientLike {
         `LRCLIB get failed with status ${response.status}`,
       );
     }
-    return normalizeTrack(response.data);
+    const track = normalizeTrack(response.data);
+    if (!track) {
+      throw new LrclibTransientError('LRCLIB get returned an unusable body');
+    }
+    return track;
   }
 
   async searchTracks(params: {
@@ -145,7 +149,7 @@ export class LrclibClientService implements LrclibClientLike {
       );
     }
 
-    let list: unknown[] = [];
+    let list: unknown[] | null = null;
     if (Array.isArray(response.data)) {
       list = response.data;
     } else if (
@@ -154,6 +158,9 @@ export class LrclibClientService implements LrclibClientLike {
       Array.isArray((response.data as { tracks?: unknown }).tracks)
     ) {
       list = (response.data as { tracks: unknown[] }).tracks;
+    }
+    if (!list) {
+      throw new LrclibTransientError('LRCLIB search returned an unusable body');
     }
     return list
       .map(normalizeTrack)

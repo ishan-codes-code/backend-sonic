@@ -1,4 +1,5 @@
 import type { LrclibClientLike, LrclibTrack } from './lrclib-client.service';
+import { parseLrc } from './lrc-parser';
 
 export type LyricsStatus = 'synced' | 'plain' | 'instrumental' | 'none';
 export type LyricsMatchStep = 'get' | 'search' | 'cleaned-title' | 'miss';
@@ -25,9 +26,13 @@ function toWholeSeconds(value: number | null | undefined): number | undefined {
     : undefined;
 }
 
+function hasUsableSynced(track: LrclibTrack): boolean {
+  return track.syncedLyrics !== null && parseLrc(track.syncedLyrics).length > 0;
+}
+
 function classify(track: LrclibTrack): Exclude<LyricsStatus, 'none'> | null {
   if (track.instrumental) return 'instrumental';
-  if (track.syncedLyrics) return 'synced';
+  if (hasUsableSynced(track)) return 'synced';
   if (track.plainLyrics) return 'plain';
   return null;
 }
@@ -79,8 +84,8 @@ function pickBest(
   if (pool.length === 0) return null;
 
   return [...pool].sort((a, b) => {
-    const syncedA = a.syncedLyrics ? 0 : 1;
-    const syncedB = b.syncedLyrics ? 0 : 1;
+    const syncedA = hasUsableSynced(a) ? 0 : 1;
+    const syncedB = hasUsableSynced(b) ? 0 : 1;
     if (syncedA !== syncedB) return syncedA - syncedB;
     const diffA = durationDiff(a, durationSec);
     const diffB = durationDiff(b, durationSec);

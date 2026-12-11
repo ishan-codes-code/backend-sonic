@@ -54,6 +54,51 @@ describe('matchLyrics', () => {
     expect(result.step).toBe('search');
   });
 
+  it('falls through to search when a /get hit has only junk synced lyrics', async () => {
+    const client = makeClient();
+    client.getTrack.mockResolvedValue(
+      makeTrack({ syncedLyrics: '[ar:Artist]', plainLyrics: null }),
+    );
+    client.searchTracks.mockResolvedValue([makeTrack({ id: 9 })]);
+
+    const result = await matchLyrics(client, baseInput);
+
+    expect(client.getTrack).toHaveBeenCalledTimes(1);
+    expect(result.track?.id).toBe(9);
+    expect(result.status).toBe('plain');
+    expect(result.step).toBe('search');
+  });
+
+  it('falls back to plain on a /get hit whose synced lyrics are junk', async () => {
+    const client = makeClient();
+    client.getTrack.mockResolvedValue(
+      makeTrack({ syncedLyrics: '[ar:Artist]', plainLyrics: 'words' }),
+    );
+
+    const result = await matchLyrics(client, baseInput);
+
+    expect(result.status).toBe('plain');
+    expect(result.step).toBe('get');
+    expect(client.searchTracks).not.toHaveBeenCalled();
+  });
+
+  it('prefers a plain candidate over junk-synced-only candidates', async () => {
+    const client = makeClient();
+    client.searchTracks.mockResolvedValue([
+      makeTrack({ id: 2, syncedLyrics: '[ar:Artist]', plainLyrics: null }),
+      makeTrack({ id: 3 }),
+    ]);
+
+    const result = await matchLyrics(client, {
+      title: 'Song',
+      artist: 'Artist',
+      durationSec: 200,
+    });
+
+    expect(result.track?.id).toBe(3);
+    expect(result.status).toBe('plain');
+  });
+
   it('skips /get when the album is missing', async () => {
     const client = makeClient();
     client.searchTracks.mockResolvedValue([

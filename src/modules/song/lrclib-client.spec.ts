@@ -85,4 +85,88 @@ describe('LrclibClientService', () => {
     );
     expect(config.timeout).toBe(8000);
   });
+
+  it('throws transient when search returns 200 with an unusable body', async () => {
+    const httpService = {
+      get: jest.fn(() => httpResponse(200, {})),
+    } as any;
+    const client = new LrclibClientService(httpService);
+
+    const pending = client.searchTracks({ trackName: 'A', artistName: 'B' });
+    const assertion =
+      expect(pending).rejects.toBeInstanceOf(LrclibTransientError);
+    await jest.advanceTimersByTimeAsync(1000);
+    await assertion;
+  });
+
+  it('throws transient when get returns 200 with an HTML body', async () => {
+    const httpService = {
+      get: jest.fn(() => httpResponse(200, '<html>oops</html>')),
+    } as any;
+    const client = new LrclibClientService(httpService);
+
+    const pending = client.getTrack({
+      trackName: 'A',
+      artistName: 'B',
+      albumName: 'Album',
+      durationSec: 200,
+    });
+    const assertion =
+      expect(pending).rejects.toBeInstanceOf(LrclibTransientError);
+    await jest.advanceTimersByTimeAsync(1000);
+    await assertion;
+  });
+
+  it('throws transient when search returns 200 with an HTML body', async () => {
+    const httpService = {
+      get: jest.fn(() => httpResponse(200, '<html>oops</html>')),
+    } as any;
+    const client = new LrclibClientService(httpService);
+
+    const pending = client.searchTracks({ trackName: 'A', artistName: 'B' });
+    const assertion =
+      expect(pending).rejects.toBeInstanceOf(LrclibTransientError);
+    await jest.advanceTimersByTimeAsync(1000);
+    await assertion;
+  });
+
+  it('keeps a valid empty search array as a miss', async () => {
+    const httpService = {
+      get: jest.fn(() => httpResponse(200, [])),
+    } as any;
+    const client = new LrclibClientService(httpService);
+
+    const pending = client.searchTracks({ trackName: 'A', artistName: 'B' });
+    await jest.advanceTimersByTimeAsync(1000);
+
+    await expect(pending).resolves.toEqual([]);
+  });
+
+  it('skips unusable items inside a valid search array', async () => {
+    const httpService = {
+      get: jest.fn(() =>
+        httpResponse(200, [
+          {},
+          {
+            id: 3,
+            trackName: 'Song',
+            artistName: 'Artist',
+            albumName: 'Album',
+            duration: 200,
+            instrumental: false,
+            plainLyrics: 'words',
+            syncedLyrics: null,
+          },
+        ]),
+      ),
+    } as any;
+    const client = new LrclibClientService(httpService);
+
+    const pending = client.searchTracks({ trackName: 'A', artistName: 'B' });
+    await jest.advanceTimersByTimeAsync(1000);
+
+    const tracks = await pending;
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0].id).toBe(3);
+  });
 });

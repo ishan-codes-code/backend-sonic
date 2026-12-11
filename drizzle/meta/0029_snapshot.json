@@ -1,5 +1,5 @@
 {
-  "id": "1c4dcafc-1cda-4b80-935a-d70aba8ea555",
+  "id": "d7892493-67b5-46b6-8a95-38332ace8c77",
   "prevId": "e13ce953-742d-4ece-bc4d-dc66f21ac760",
   "version": "7",
   "dialect": "postgresql",
@@ -236,9 +236,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "song_duration": {
-          "name": "song_duration",
-          "type": "integer",
+        "match_key": {
+          "name": "match_key",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

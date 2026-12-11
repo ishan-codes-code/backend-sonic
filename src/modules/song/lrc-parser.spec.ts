@@ -62,6 +62,17 @@ describe('parseLrc', () => {
     ]);
   });
 
+  it('keeps an unrecognized bracket group in the line text', () => {
+    expect(parseLrc('[00:12.00][Chorus] la la')).toEqual([
+      { t: 12000, text: '[Chorus] la la' },
+    ]);
+  });
+
+  it('drops lines holding only metadata tags', () => {
+    const input = '[ar:X]\n[AR:Y]\n[ti:Title]\n[00:01.00]Timed';
+    expect(parseLrc(input)).toEqual([{ t: 1000, text: 'Timed' }]);
+  });
+
   it('returns an empty list for empty input', () => {
     expect(parseLrc('')).toEqual([]);
     expect(parseLrc(null)).toEqual([]);
@@ -77,5 +88,11 @@ describe('derivePlainText', () => {
         { t: 2000, text: 'Line two' },
       ]),
     ).toBe('Line one\nLine two');
+  });
+
+  it('keeps bracketed labels in the derived plain text', () => {
+    expect(derivePlainText(parseLrc('[00:12.00][Chorus] la la'))).toBe(
+      '[Chorus] la la',
+    );
   });
 });

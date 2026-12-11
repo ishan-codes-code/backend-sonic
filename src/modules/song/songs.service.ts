@@ -8,7 +8,6 @@ import { SongStreamService } from './song-stream.service';
 import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ArtistService } from './artist.service';
-import { LyricsService } from './lyrics.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
 import { extractYoutubeId } from '../../shared/utils/youtube-url.util';
 
@@ -22,7 +21,6 @@ export class SongsService {
     private readonly songStreamService: SongStreamService,
     private readonly youtubeResolverService: YoutubeResolverService,
     private readonly artistService: ArtistService,
-    private readonly lyricsService: LyricsService,
   ) { }
 
 
@@ -112,7 +110,6 @@ export class SongsService {
     }
 
     const job = await this.songJobsService.createReplaceJob(song, youtubeId);
-    await this.lyricsService.deleteForSong(songId);
     return { changed: true, type: 'job', jobId: job.youtubeId };
   }
 
@@ -199,7 +196,6 @@ export class SongsService {
     }
 
     // 3. Sync Track Name if external source (e.g. Spotify) provides it
-    let identityChanged = false;
     if (
       dto.externalId &&
       dto.trackName &&
@@ -207,7 +203,6 @@ export class SongsService {
     ) {
       updateData.trackName = dto.trackName;
       updateData.normalizedTrackName = normalizedTrackName;
-      identityChanged = true;
     }
 
     if (Object.keys(updateData).length > 0) {
@@ -229,17 +224,11 @@ export class SongsService {
 
       if (hasArtistMismatch) {
         await this.artistService.syncSongArtists(existing.id, dto.artistName);
-        identityChanged = true;
         const refreshed = await this.songCatalogService.findById(existing.id);
         if (refreshed) {
           Object.assign(existing, refreshed);
         }
       }
-    }
-
-    // A renamed or re-attributed song must re-fetch its lyrics.
-    if (identityChanged) {
-      await this.lyricsService.deleteForSong(existing.id);
     }
 
     return existing;
