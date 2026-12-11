@@ -4,6 +4,7 @@ CREATE TABLE "lyrics" (
 	"status" text NOT NULL,
 	"synced_lines" jsonb,
 	"plain" text,
+	"song_duration" integer,
 	"source" text,
 	"lrclib_id" integer,
 	"fetched_at" timestamp DEFAULT now() NOT NULL,

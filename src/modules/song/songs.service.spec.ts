@@ -592,7 +592,8 @@ describe('SongsService.correctSong', () => {
   });
 
   it('returns changed false when the link matches the current video', async () => {
-    const { service, songCatalogService, songJobsService } = createService();
+    const { service, songCatalogService, songJobsService, lyricsService } =
+      createService();
     songCatalogService.findById.mockResolvedValue(
       makeSong({ youtubeId: 'yt123456789' }),
     );
@@ -605,6 +606,7 @@ describe('SongsService.correctSong', () => {
     expect(res).toEqual({ changed: false });
     expect(songCatalogService.findByYoutubeId).not.toHaveBeenCalled();
     expect(songJobsService.createReplaceJob).not.toHaveBeenCalled();
+    expect(lyricsService.deleteForSong).not.toHaveBeenCalled();
   });
 
   it('409s with existingSongId when another row uses the video', async () => {
@@ -627,7 +629,8 @@ describe('SongsService.correctSong', () => {
   });
 
   it('queues a replace job and returns the job contract', async () => {
-    const { service, songCatalogService, songJobsService } = createService();
+    const { service, songCatalogService, songJobsService, lyricsService } =
+      createService();
     const song = makeSong();
     songCatalogService.findById.mockResolvedValue(song);
     songCatalogService.findByYoutubeId.mockResolvedValue(null);
@@ -639,6 +642,7 @@ describe('SongsService.correctSong', () => {
     );
 
     expect(songJobsService.createReplaceJob).toHaveBeenCalledWith(song, NEW_ID);
+    expect(lyricsService.deleteForSong).toHaveBeenCalledWith('song-id-1');
     expect(res).toEqual({ changed: true, type: 'job', jobId: NEW_ID });
   });
 });

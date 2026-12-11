@@ -199,6 +199,7 @@ export const lyrics = pgTable('lyrics', {
   syncedLines:
     jsonb('synced_lines').$type<Array<{ t: number; text: string }>>(),
   plain: text('plain'),
+  songDuration: integer('song_duration'),
   source: text('source'),
   lrclibId: integer('lrclib_id'),
   fetchedAt: timestamp('fetched_at').defaultNow().notNull(),

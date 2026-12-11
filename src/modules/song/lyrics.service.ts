@@ -43,7 +43,7 @@ export class LyricsService {
     }
 
     const cached = await this.findRow(songId);
-    if (cached && this.isUsable(cached, new Date())) {
+    if (cached && this.isUsable(cached, new Date(), song.duration)) {
       return toResponse(cached);
     }
 
@@ -65,7 +65,8 @@ export class LyricsService {
     await this.db.delete(schema.lyrics).where(eq(schema.lyrics.songId, songId));
   }
 
-  private isUsable(row: LyricsRow, now: Date): boolean {
+  private isUsable(row: LyricsRow, now: Date, songDuration: number): boolean {
+    if (row.songDuration !== songDuration) return false;
     if (row.status !== 'none') return true;
     return row.expiresAt !== null && row.expiresAt.getTime() > now.getTime();
   }
@@ -99,7 +100,7 @@ export class LyricsService {
       throw error;
     }
 
-    const row = toInsertModel(song.id, result, new Date());
+    const row = toInsertModel(song, result, new Date());
     await this.db.insert(schema.lyrics).values(row).onConflictDoUpdate({
       target: schema.lyrics.songId,
       set: row,
@@ -109,10 +110,12 @@ export class LyricsService {
 }
 
 function toInsertModel(
-  songId: string,
+  song: Song,
   result: LyricsMatchResult,
   now: Date,
 ): LyricsInsert {
+  const songId = song.id;
+  const songDuration = song.duration;
   const track = result.track;
   if (result.status === 'none' || !track) {
     return {
@@ -120,6 +123,7 @@ function toInsertModel(
       status: 'none',
       syncedLines: null,
       plain: null,
+      songDuration,
       source: null,
       lrclibId: null,
       fetchedAt: now,
@@ -133,6 +137,7 @@ function toInsertModel(
       status: 'instrumental',
       syncedLines: null,
       plain: null,
+      songDuration,
       source: 'lrclib',
       lrclibId: track.id,
       fetchedAt: now,
@@ -152,6 +157,7 @@ function toInsertModel(
       status: 'synced',
       syncedLines,
       plain,
+      songDuration,
       source: 'lrclib',
       lrclibId: track.id,
       fetchedAt: now,
@@ -165,6 +171,7 @@ function toInsertModel(
       status: 'plain',
       syncedLines: null,
       plain: plainFromSource,
+      songDuration,
       source: 'lrclib',
       lrclibId: track.id,
       fetchedAt: now,
@@ -177,6 +184,7 @@ function toInsertModel(
     status: 'none',
     syncedLines: null,
     plain: null,
+    songDuration,
     source: 'lrclib',
     lrclibId: track.id,
     fetchedAt: now,

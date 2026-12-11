@@ -77,6 +77,7 @@ describe('LyricsService', () => {
       status: 'synced',
       syncedLines: [{ t: 1000, text: 'Hi' }],
       plain: 'Hi',
+      songDuration: 200,
       source: 'lrclib',
       lrclibId: 7,
       expiresAt: null,
@@ -102,6 +103,7 @@ describe('LyricsService', () => {
       status: 'none',
       syncedLines: null,
       plain: null,
+      songDuration: 200,
       source: null,
       lrclibId: null,
       expiresAt: new Date(Date.now() + 60_000),
@@ -125,6 +127,7 @@ describe('LyricsService', () => {
       status: 'none',
       syncedLines: null,
       plain: null,
+      songDuration: 200,
       source: null,
       lrclibId: null,
       expiresAt: new Date(Date.now() - 60_000),
@@ -140,8 +143,84 @@ describe('LyricsService', () => {
     expect(result.status).toBe('plain');
     expect(result.plain).toBe('plain words');
     expect(state.inserted.status).toBe('plain');
+    expect(state.inserted.songDuration).toBe(200);
     expect(state.inserted.expiresAt).toBeNull();
     expect(state.inserted.source).toBe('lrclib');
+  });
+
+  it('re-fetches a none row inside its TTL when the duration changed', async () => {
+    const { db, state } = makeDb();
+    db.query.lyrics.findFirst.mockResolvedValue({
+      status: 'none',
+      syncedLines: null,
+      plain: null,
+      songDuration: 190,
+      source: null,
+      lrclibId: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const client = {
+      getTrack: jest.fn(async () => makeTrack()),
+      searchTracks: jest.fn(),
+    };
+    const { service } = makeService({ db, client });
+
+    const result = await service.getLyrics('song-1');
+
+    expect(client.getTrack).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe('plain');
+    expect(state.inserted.songDuration).toBe(200);
+  });
+
+  it('re-fetches a synced row cached at a different duration', async () => {
+    const { db, state } = makeDb();
+    db.query.lyrics.findFirst.mockResolvedValue({
+      status: 'synced',
+      syncedLines: [{ t: 1000, text: 'Old' }],
+      plain: 'Old',
+      songDuration: 190,
+      source: 'lrclib',
+      lrclibId: 7,
+      expiresAt: null,
+    });
+    const client = {
+      getTrack: jest.fn(async () => makeTrack()),
+      searchTracks: jest.fn(),
+    };
+    const { service } = makeService({ db, client });
+
+    const result = await service.getLyrics('song-1');
+
+    expect(client.getTrack).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe('plain');
+    expect(state.inserted.songDuration).toBe(200);
+  });
+
+  it('re-fetches after replaceAudio changes the song duration', async () => {
+    const { db, state } = makeDb();
+    db.query.lyrics.findFirst.mockResolvedValue(null);
+    const client = {
+      getTrack: jest.fn(async () =>
+        makeTrack({ syncedLyrics: '[00:01.00]Hi', plainLyrics: null }),
+      ),
+      searchTracks: jest.fn(),
+    };
+    const { service, catalog } = makeService({ db, client });
+
+    const cached = await service.getLyrics('song-1');
+    expect(cached.status).toBe('synced');
+    expect(state.inserted.songDuration).toBe(200);
+    const cachedRow = state.inserted;
+
+    // The correction swap replaced the audio; only the duration changed.
+    catalog.findById.mockResolvedValue(makeSong({ duration: 215 }));
+    db.query.lyrics.findFirst.mockResolvedValue(cachedRow);
+
+    const refetched = await service.getLyrics('song-1');
+
+    expect(client.getTrack).toHaveBeenCalledTimes(2);
+    expect(refetched.status).toBe('synced');
+    expect(state.inserted.songDuration).toBe(215);
   });
 
   it('throws 503 and stores nothing on a transient failure', async () => {
@@ -236,6 +315,7 @@ describe('LyricsService', () => {
       source: null,
     });
     expect(state.inserted.status).toBe('none');
+    expect(state.inserted.songDuration).toBe(200);
     expect(state.inserted.expiresAt.getTime()).toBeGreaterThan(
       Date.now() + 6 * 24 * 60 * 60 * 1000,
     );

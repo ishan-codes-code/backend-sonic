@@ -112,6 +112,7 @@ export class SongsService {
     }
 
     const job = await this.songJobsService.createReplaceJob(song, youtubeId);
+    await this.lyricsService.deleteForSong(songId);
     return { changed: true, type: 'job', jobId: job.youtubeId };
   }
 

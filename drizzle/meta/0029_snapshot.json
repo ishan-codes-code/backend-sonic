@@ -1,5 +1,5 @@
 {
-  "id": "04319590-1c74-40c6-a0b3-f5aa64f8d7e6",
+  "id": "1c4dcafc-1cda-4b80-935a-d70aba8ea555",
   "prevId": "e13ce953-742d-4ece-bc4d-dc66f21ac760",
   "version": "7",
   "dialect": "postgresql",
@@ -233,6 +233,12 @@
         "plain": {
           "name": "plain",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "song_duration": {
+          "name": "song_duration",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
