@@ -71,6 +71,9 @@ function createService(overrides: any = {}) {
     ...overrides.youtubeResolverService,
   } as any;
   const artistService = { syncSongArtists: jest.fn() } as any;
+  const lyricsService = {
+    deleteForSong: jest.fn().mockResolvedValue(undefined),
+  } as any;
 
   const service = new SongsService(
     songCatalogService,
@@ -78,8 +81,9 @@ function createService(overrides: any = {}) {
     songStreamService,
     youtubeResolverService,
     artistService,
+    lyricsService,
   );
-  return { service, songCatalogService, songJobsService, songStreamService, youtubeResolverService };
+  return { service, songCatalogService, songJobsService, songStreamService, youtubeResolverService, artistService, lyricsService };
 }
 
 describe('SongsService.play storage check', () => {
@@ -159,6 +163,66 @@ describe('SongsService.play storage check', () => {
     expect(res).toEqual({ type: 'job', jobId: 'newYt' });
     expect(songJobsService.clearFailure).toHaveBeenCalledWith('newYt');
     expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SongsService metadata sync lyrics invalidation', () => {
+  it('deletes cached lyrics when the trusted source renames the song', async () => {
+    const { service, songCatalogService, songStreamService, lyricsService } =
+      createService();
+    songCatalogService.findByExternalOrTrackKey.mockResolvedValue(makeSong());
+    songCatalogService.updateSong.mockResolvedValue(
+      makeSong({ trackName: 'Renamed' }),
+    );
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Renamed',
+      artistName: 'Artist',
+      externalId: 'ext-1',
+    } as any);
+
+    expect(res.type).toBe('ready');
+    expect(lyricsService.deleteForSong).toHaveBeenCalledTimes(1);
+    expect(lyricsService.deleteForSong).toHaveBeenCalledWith('song-id-1');
+  });
+
+  it('deletes cached lyrics when the trusted source changes artists', async () => {
+    const { service, songCatalogService, songStreamService, lyricsService } =
+      createService();
+    songCatalogService.findByExternalOrTrackKey.mockResolvedValue(makeSong());
+    songCatalogService.updateSong.mockResolvedValue(makeSong());
+    songCatalogService.findById.mockResolvedValue(
+      makeSong({ artists: [{ id: 'a2', name: 'Other Artist' }] }),
+    );
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Track',
+      artistName: 'Other Artist',
+      externalId: 'ext-1',
+    } as any);
+
+    expect(res.type).toBe('ready');
+    expect(lyricsService.deleteForSong).toHaveBeenCalledTimes(1);
+    expect(lyricsService.deleteForSong).toHaveBeenCalledWith('song-id-1');
+  });
+
+  it('keeps cached lyrics when trusted metadata matches the stored song', async () => {
+    const { service, songCatalogService, songStreamService, lyricsService } =
+      createService();
+    songCatalogService.findByExternalOrTrackKey.mockResolvedValue(makeSong());
+    songCatalogService.updateSong.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.play({
+      trackName: 'Track',
+      artistName: 'Artist',
+      externalId: 'ext-1',
+    } as any);
+
+    expect(res.type).toBe('ready');
+    expect(lyricsService.deleteForSong).not.toHaveBeenCalled();
   });
 });
 

@@ -204,6 +204,13 @@
       "when": 1796812648806,
       "tag": "0028_drop_source_duration",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797013299759,
+      "tag": "0029_add_lyrics",
+      "breakpoints": true
     }
   ]
 }
