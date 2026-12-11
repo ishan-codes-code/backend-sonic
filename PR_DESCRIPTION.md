@@ -140,6 +140,7 @@ Download reliability notes:
 - `GET /songs/job/:jobId`: Polling song processing status.
 - `GET /songs/:id/lyrics`: Cached LRCLIB lyrics for one song (JWT required; 404 for an unknown song). Returns `{ status, synced, plain, source }` from the `lyrics` cache, fetching from LRCLIB on a miss or an expired `none`; concurrent fetches for the same song share one request, and a transient LRCLIB failure returns 503 without caching.
 - `GET /songs/getAll`: Listing global catalog.
+- `POST /song/:id/correct` (body `{ url }`, YouTube link or bare id): user correction — downloads the video and swaps it into the SAME song row (playlists/history intact; skips only the expected-duration comparison — downloadAudio's 30–600s absolute limits still apply). `200 { changed: false }` when the link matches the current video; `201 { changed: true, type: 'job', jobId }` when a replace job was queued (poll `GET /song/job/:jobId`); `400` for a non-YouTube link; `404` for an unknown song; `409 { message, existingSongId }` when another row uses that video (`409 { message }` when the video is already being downloaded by another job). The worker job carries `replaceSongId`; stream URLs are cached by `r2Key` so the swap invalidates them.
 
 ### Playlists
 - `POST /playlist/create`: Create new playlist.

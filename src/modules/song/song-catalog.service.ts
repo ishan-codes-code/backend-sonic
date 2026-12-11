@@ -151,6 +151,41 @@ export class SongCatalogService {
     await this.db.delete(schema.songs).where(eq(schema.songs.id, id));
   }
 
+  /**
+   * User correction: swap the audio on an existing row in ONE update,
+   * keeping its id (playlists/history intact) plus artists and metadata.
+   */
+  async replaceAudio(
+    songId: string,
+    data: {
+      youtubeId: string;
+      r2Key: string;
+      duration: number;
+      matchSource: 'user_correction';
+      youtubeTitle: string;
+    },
+  ): Promise<Song> {
+    const [updated] = await this.db
+      .update(schema.songs)
+      .set(data)
+      .where(eq(schema.songs.id, songId))
+      .returning();
+
+    if (!updated) {
+      throw new Error(`Song ${songId} not found for audio replacement`);
+    }
+    return { ...updated, artists: [] };
+  }
+
+  /** How many rows reference an r2_key (used to guard storage deletes). */
+  async countByR2Key(r2Key: string): Promise<number> {
+    const rows = await this.db
+      .select({ id: schema.songs.id })
+      .from(schema.songs)
+      .where(eq(schema.songs.r2Key, r2Key));
+    return rows.length;
+  }
+
   async updateSong(id: string, data: Partial<Song>): Promise<Song> {
     const { artists, ...updateData } = data;
 

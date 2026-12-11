@@ -1,6 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { PlaySongDto } from './song.dto';
+import { CorrectSongDto, PlaySongDto } from './song.dto';
 
 describe('PlaySongDto albumName', () => {
   it('trims string values', () => {
@@ -74,4 +74,24 @@ describe('PlaySongDto youtubeId', () => {
       shapeErrors({ trackName: 'Tum Hi Ho', artistName: 'Arijit Singh' }),
     ).resolves.toHaveLength(1);
   });
+});
+
+describe('CorrectSongDto', () => {
+  it('accepts a url', async () => {
+    const dto = plainToInstance(CorrectSongDto, {
+      url: 'https://youtu.be/fsiPzT50ZiM',
+    });
+
+    await expect(validate(dto)).resolves.toHaveLength(0);
+  });
+
+  it.each([[{}], [{ url: '' }], [{ url: 123 }], [{ url: 'x'.repeat(301) }]])(
+    'rejects %p',
+    async (input) => {
+      const dto = plainToInstance(CorrectSongDto, input);
+      const errors = await validate(dto);
+
+      expect(errors.some((error) => error.property === 'url')).toBe(true);
+    },
+  );
 });

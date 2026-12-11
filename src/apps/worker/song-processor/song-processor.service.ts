@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { lastValueFrom } from 'rxjs';
@@ -21,6 +21,15 @@ export interface QueueItem {
   data: ProcessJobData;
   status: 'active' | 'waiting';
   startedAt?: number;
+}
+
+/**
+ * Per-job mutable state for the replace flow: set once the swap has
+ * committed, so a timeout that lands during later cleanup is not reported
+ * as a failed job. The normal path never touches this.
+ */
+export interface ReplaceJobState {
+  swapCommitted: boolean;
 }
 
 /**
@@ -106,6 +115,16 @@ export class SongProcessorService {
 
     const existing = this.queue.find((item) => item.data.youtubeId === data.youtubeId);
     if (existing) {
+      // A replace and a normal download for the same video are different
+      // operations: merging them would run one and report the other done.
+      if (
+        (existing.data.replaceSongId ?? null) !== (data.replaceSongId ?? null)
+      ) {
+        throw new HttpException(
+          'Conflicting job already queued for this video',
+          HttpStatus.CONFLICT,
+        );
+      }
       this.logger.log(
         `Already in queue with status=${existing.status} for youtubeId=${data.youtubeId}`,
       );
@@ -160,14 +179,21 @@ export class SongProcessorService {
       timedOut = true;
       controller.abort();
     }, this.JOB_TIMEOUT_MS);
+    const replaceState: ReplaceJobState = { swapCommitted: false };
 
     try {
-      await this.processJob(data, controller.signal);
+      await this.processJob(data, controller.signal, replaceState);
 
       // A timeout always ends as failed, never completed — even if the abort
       // landed after the file was fully stored (the file is left in place so
-      // a retry can find it).
-      if (timedOut || controller.signal.aborted) {
+      // a retry can find it). Exception: a replace whose swap already
+      // committed has the new audio live; reporting it failed would strand a
+      // failure the user can never clear (a same-URL retry short-circuits),
+      // so it completes even if the timer fired during cleanup.
+      if (
+        !replaceState.swapCommitted &&
+        (timedOut || controller.signal.aborted)
+      ) {
         timedOut = true;
         throw new Error('Job timed out');
       }
@@ -281,7 +307,13 @@ export class SongProcessorService {
   private async processJob(
     data: ProcessJobData,
     signal?: AbortSignal,
+    replaceState?: ReplaceJobState,
   ): Promise<void> {
+    if (data.replaceSongId) {
+      await this.processReplaceJob(data, signal, replaceState);
+      return;
+    }
+
     signal?.throwIfAborted();
     const { youtubeId } = data;
 
@@ -372,6 +404,112 @@ export class SongProcessorService {
     this.logger.log(
       `Song processing finished for youtubeId=${youtubeId} | songId=${song.id}`,
     );
+  }
+
+  /**
+   * User-correction replace: download the new video, then swap it into the
+   * EXISTING row (same id, artists untouched). The old audio stays usable
+   * until the swap succeeds; any failure leaves the row unchanged.
+   */
+  private async processReplaceJob(
+    data: ProcessJobData,
+    signal?: AbortSignal,
+    replaceState?: ReplaceJobState,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    const { youtubeId } = data;
+    const replaceSongId = data.replaceSongId!;
+
+    const target = await this.songCatalogService.findById(replaceSongId);
+    if (!target) {
+      throw new Error(
+        `Correction target song not found (songId=${replaceSongId})`,
+      );
+    }
+
+    // Idempotent retry: already swapped and the file is there.
+    if (target.youtubeId === youtubeId && target.r2Key) {
+      const exists = await this.songFileExistsOrThrow(target.r2Key);
+      if (exists) {
+        this.logger.log(`Correction already applied for songId=${target.id}`);
+        return;
+      }
+      this.logger.log(
+        `Correction re-downloading missing file for songId=${target.id}`,
+      );
+    }
+
+    // No expected duration: the user explicitly chose this video.
+    this.logger.log(
+      `Downloading replacement audio for songId=${target.id} youtubeId=${youtubeId}`,
+    );
+    const result = await this.songFilesService.downloadAudio(youtubeId, {
+      signal,
+    });
+
+    // An aborted job saves nothing: no DB write below may run after an abort.
+    signal?.throwIfAborted();
+
+    // Fatal check BEFORE the swap: a missing file must fail the job while
+    // the row and the old audio are still intact.
+    const exists = await this.songFileExistsOrThrow(result.r2Key);
+    if (!exists) {
+      throw new Error(
+        `Storage file missing after upload for r2Key=${result.r2Key}`,
+      );
+    }
+
+    // The storage check is async I/O: an abort that landed during it must
+    // stop the job before any DB write.
+    signal?.throwIfAborted();
+
+    const oldR2Key = target.r2Key;
+    try {
+      await this.songCatalogService.replaceAudio(target.id, {
+        youtubeId,
+        r2Key: result.r2Key,
+        duration: result.duration,
+        matchSource: 'user_correction',
+        youtubeTitle: data.youtubeTitle,
+      });
+      // The swap is committed from here on: later cleanup (or a timeout
+      // during it) must not flip the job to failed.
+      if (replaceState) {
+        replaceState.swapCommitted = true;
+      }
+    } catch (err) {
+      // The swap failed (e.g. another row took the id meanwhile): remove
+      // the newly uploaded object when nothing references it, then rethrow
+      // so the job fails and the old audio keeps working.
+      await this.deleteUnreferencedR2Key(result.r2Key);
+      throw err;
+    }
+
+    // The swap succeeded: drop the old object when it differs and nothing
+    // else references it. Best effort — never fails the job.
+    if (oldR2Key && oldR2Key !== result.r2Key) {
+      await this.deleteUnreferencedR2Key(oldR2Key);
+    }
+
+    this.logger.log(
+      `Song correction finished for songId=${target.id} youtubeId=${youtubeId}`,
+    );
+  }
+
+  /** Delete an r2_key only when no row references it. Never throws. */
+  private async deleteUnreferencedR2Key(r2Key: string): Promise<void> {
+    try {
+      const refs = await this.songCatalogService.countByR2Key(r2Key);
+      if (refs > 0) {
+        this.logger.log(`Keeping ${r2Key}: still referenced by ${refs} row(s)`);
+        return;
+      }
+      await this.songFilesService.deleteAudio(r2Key);
+    } catch (err) {
+      this.logger.warn(
+        `Best-effort delete of ${r2Key} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
