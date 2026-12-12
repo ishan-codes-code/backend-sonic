@@ -208,8 +208,13 @@ export class ListeningService {
         tracker = undefined;
       }
 
-      if (tracker?.locked && position > 35) {
-        // Tail report after completion: ignore until the song restarts.
+      if (
+        tracker?.locked &&
+        !(position <= 35 && position < tracker.lastPosition)
+      ) {
+        // Tail report after completion: write nothing until the song
+        // restarts, i.e. position drops to <=35s below the last position.
+        // Repeated reports at the completion position are tail, not restart.
         tracker.lastPosition = position;
         tracker.lastTime = nowSeconds;
         tracker.lastSeenAtMs = seenAtMs;
@@ -218,7 +223,7 @@ export class ListeningService {
       }
 
       if (!tracker || tracker.locked) {
-        // First report, or a locked song restarting at <=35s: new session.
+        // First report, or a locked song restarting as above: new session.
         // A first position within 35s counts as heard from the start; a
         // later first position (seek, server restart) counts nothing yet.
         tracker = {
@@ -238,6 +243,8 @@ export class ListeningService {
         tracker.lastTime = nowSeconds;
         tracker.lastSeenAtMs = seenAtMs;
       }
+      // Heard can pass the song length when parts are replayed; cap it.
+      tracker.heard = Math.min(tracker.heard, duration);
       this.rememberTracker(key, tracker);
 
       if (tracker.heard >= 30) {

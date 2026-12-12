@@ -263,6 +263,64 @@ describe('ListeningService', () => {
       expect(db.insert).toHaveBeenCalledTimes(1);
     });
 
+    it('treats repeated reports at the completion position as tail, not restart', async () => {
+      const db = createFakeDb();
+      const service = new ListeningService(db as any);
+
+      // 60s song completes at position 30 (30s from the end, heard 30 >= 30).
+      await report(service, 0, 0, 60);
+      await report(service, 30, 30, 60);
+      expect(db.rows).toHaveLength(1);
+      expect(db.rows[0].durationListenedSeconds).toBe(30);
+      expect(db.rows[0].completed).toBe(true);
+      const playedAt = db.rows[0].playedAt.getTime();
+      const updates = db.update.mock.calls.length;
+
+      // Position 30 is <= 35 but not below lastPosition (30): tail, no write.
+      await report(service, 30, 60, 60);
+      await report(service, 30, 90, 60);
+      await report(service, 30, 120, 60);
+
+      expect(db.rows).toHaveLength(1);
+      expect(db.rows[0].durationListenedSeconds).toBe(30);
+      expect(db.rows[0].playedAt.getTime()).toBe(playedAt);
+      expect(db.update).toHaveBeenCalledTimes(updates);
+      expect(db.insert).toHaveBeenCalledTimes(1);
+
+      // A drop below the last position still restarts and inserts a new row.
+      await report(service, 0, 150, 60);
+      await report(service, 30, 180, 60);
+      expect(db.rows).toHaveLength(2);
+      expect(db.rows[0].durationListenedSeconds).toBe(30);
+      expect(db.rows[0].playedAt.getTime()).toBe(playedAt);
+      expect(db.rows[1].durationListenedSeconds).toBe(30);
+      expect(db.rows[1].completed).toBe(true);
+    });
+
+    it('never stores more than duration when parts of the song are replayed', async () => {
+      const db = createFakeDb();
+      const service = new ListeningService(db as any);
+
+      await report(service, 0, 0, 120);
+      await report(service, 30, 30, 120);
+      await report(service, 60, 60, 120);
+      expect(db.rows[0].durationListenedSeconds).toBe(60);
+      await report(service, 0, 90, 120); // rewind adds nothing
+      await report(service, 30, 120, 120);
+      await report(service, 60, 150, 120); // heard reaches the 120s cap
+      expect(db.rows[0].durationListenedSeconds).toBe(120);
+      await report(service, 0, 180, 120); // rewind again
+      await report(service, 30, 210, 120); // uncapped heard would be 150
+      expect(db.rows[0].durationListenedSeconds).toBe(120);
+      await report(service, 60, 240, 120); // uncapped heard would be 180
+      expect(db.rows).toHaveLength(1);
+      expect(db.rows[0].durationListenedSeconds).toBe(120);
+      expect(db.rows[0].completed).toBe(false);
+      await report(service, 90, 270, 120);
+      expect(db.rows[0].durationListenedSeconds).toBe(120);
+      expect(db.rows[0].completed).toBe(true);
+    });
+
     it('inserts a new row on replay after completion, even within 30 minutes', async () => {
       const db = createFakeDb();
       const service = new ListeningService(db as any);
