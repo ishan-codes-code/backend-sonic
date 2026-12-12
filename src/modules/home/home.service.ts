@@ -356,25 +356,25 @@ export class HomeService {
     const trackKeys = [
       ...new Set(
         tracks
-          .filter((track) => !track.youtubeId)
           .map((track) => track.trackKey)
           .filter((value): value is string => !!value),
       ),
     ];
+    // Lookup failures propagate so cachedSection never caches a degraded
+    // result built from raw tracks; a successful lookup with no match
+    // simply falls through to the next key below.
     const byYoutubeId = new Map(
       (
-        await this.querySongsSafe(
-          inArray(schema.songs.youtubeId, youtubeIds),
-          youtubeIds.length === 0,
-        )
+        await (youtubeIds.length > 0
+          ? this.querySongs(inArray(schema.songs.youtubeId, youtubeIds))
+          : Promise.resolve([]))
       ).map((song) => [song.youtubeId, song]),
     );
     const byTrackKey = new Map(
       (
-        await this.querySongsSafe(
-          inArray(schema.songs.trackKey, trackKeys),
-          trackKeys.length === 0,
-        )
+        await (trackKeys.length > 0
+          ? this.querySongs(inArray(schema.songs.trackKey, trackKeys))
+          : Promise.resolve([]))
       )
         .filter((song) => !!song.trackKey)
         .map((song) => [song.trackKey as string, song]),
@@ -382,11 +382,9 @@ export class HomeService {
 
     const items: HomeItem[] = [];
     for (const track of tracks) {
-      const librarySong = track.youtubeId
-        ? byYoutubeId.get(track.youtubeId)
-        : track.trackKey
-          ? byTrackKey.get(track.trackKey)
-          : undefined;
+      const librarySong =
+        (track.youtubeId ? byYoutubeId.get(track.youtubeId) : undefined) ??
+        (track.trackKey ? byTrackKey.get(track.trackKey) : undefined);
       if (librarySong) {
         if (!excludeSongIds.has(librarySong.id)) {
           items.push(this.toLibraryItem(librarySong));
@@ -404,19 +402,6 @@ export class HomeService {
       });
     }
     return items;
-  }
-
-  private async querySongsSafe(where: SQL, skip: boolean): Promise<Song[]> {
-    if (skip) {
-      return [];
-    }
-    try {
-      return await this.querySongs(where);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Library lookup failed: ${message}`);
-      return [];
-    }
   }
 
   private async querySongs(where: SQL): Promise<Song[]> {

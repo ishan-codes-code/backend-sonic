@@ -489,6 +489,79 @@ describe('HomeService', () => {
     expect(catalog.findById).not.toHaveBeenCalled();
   });
 
+  it('falls back to trackKey when the youtubeId lookup misses, youtubeId first', async () => {
+    const events = plays('seed-1', [1], { completed: true });
+    const recommendation = {
+      getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([
+        recTrack('Fallback Song', 'Fallback Artist', {
+          youtubeId: 'yt-not-in-library',
+          trackKey: 'key-lib',
+        }),
+        recTrack('Both Song', 'Both Artist', {
+          youtubeId: 'yt-both',
+          trackKey: 'key-lib',
+        }),
+        recTrack('U1', 'Unknown Artist', { youtubeId: 'yt-u1' }),
+        recTrack('U2', 'Unknown Artist', { youtubeId: 'yt-u2' }),
+        recTrack('U3', 'Unknown Artist', { youtubeId: 'yt-u3' }),
+      ]),
+    };
+    const { service } = buildService(
+      events,
+      [
+        song('seed-1', 'Seed Artist'),
+        song('lib', 'Library Artist'),
+        {
+          ...song('lib-yt', 'Library Artist'),
+          youtubeId: 'yt-both',
+          trackKey: 'key-other',
+        },
+      ],
+      recommendation,
+    );
+
+    const section = await service.getBecauseYouPlayed('user-1');
+
+    expect(section.items.map((item) => item.songId)).toEqual([
+      'lib',
+      'lib-yt',
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('propagates library lookup failures instead of caching degraded items', async () => {
+    const events = plays('seed-1', [1], { completed: true });
+    const recommendation = {
+      getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([
+        recTrack('Library Song', 'Library Artist', {
+          youtubeId: 'yt-lib',
+        }),
+        recTrack('U1', 'Unknown Artist', { youtubeId: 'yt-u1' }),
+        recTrack('U2', 'Unknown Artist', { youtubeId: 'yt-u2' }),
+        recTrack('U3', 'Unknown Artist', { youtubeId: 'yt-u3' }),
+        recTrack('U4', 'Unknown Artist', { youtubeId: 'yt-u4' }),
+      ]),
+    };
+    const { service, db } = buildService(
+      events,
+      [song('seed-1', 'Seed Artist'), song('lib', 'Library Artist')],
+      recommendation,
+    );
+    db.query.songs.findMany.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(service.getBecauseYouPlayed('user-1')).rejects.toThrow(
+      'db down',
+    );
+
+    const section = await service.getBecauseYouPlayed('user-1');
+    expect(section.items[0].songId).toBe('lib');
+    expect(
+      recommendation.getRecommendationsForSingleSeed,
+    ).toHaveBeenCalledTimes(2);
+  });
+
   it('isolates cache and selection per user', async () => {
     const user1Ids = ['a1', 'a2', 'a3', 'a4', 'a5'];
     const user2Ids = ['b1', 'b2', 'b3', 'b4', 'b5'];
