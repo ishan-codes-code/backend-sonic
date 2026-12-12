@@ -4,7 +4,7 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { and, eq, gte } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, SQL } from 'drizzle-orm';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
 import * as schema from '../../infrastructure/database/schema';
@@ -96,7 +96,7 @@ export class HomeService {
           (event) => this.playedAtMs(event) >= nowMs - 30 * HomeService.DAY_MS,
         ),
         2,
-      );
+      ).slice(0, HomeService.MAX_ITEMS);
       const items = await this.libraryItems(
         ranked.map((stats) => stats.songId),
       );
@@ -109,9 +109,11 @@ export class HomeService {
       const nowMs = Date.now();
       const events = await this.getPlayEvents(userId);
       const cutoffMs = nowMs - 30 * HomeService.DAY_MS;
-      const ranked = this.rankSongs(events, 3).filter(
-        (stats) => stats.lastPlayedAtMs < cutoffMs,
-      );
+      // Drop songs played in the last 30 days before taking the top 20,
+      // so heavily played recent songs cannot crowd out older ones.
+      const ranked = this.rankSongs(events, 3)
+        .filter((stats) => stats.lastPlayedAtMs < cutoffMs)
+        .slice(0, HomeService.MAX_ITEMS);
       const items = await this.libraryItems(
         ranked.map((stats) => stats.songId),
       );
@@ -160,42 +162,55 @@ export class HomeService {
   }
 
   async getBecauseYouPlayed(userId: string): Promise<HomeSection> {
-    return this.cachedSection('because-you-played', userId, async () => {
-      const events = await this.getPlayEvents(userId);
-      const seedEvent = events
-        .filter((event) => event.completed)
-        .sort(
-          (a, b) =>
-            this.playedAtMs(b) - this.playedAtMs(a) ||
-            a.songId.localeCompare(b.songId),
-        )[0];
-      if (!seedEvent) {
-        return { title: 'Because you played', items: [] };
-      }
+    // The seed is resolved from the database on every request, so a newly
+    // completed song changes the section immediately; only the 6h
+    // recommendation payload is cached, keyed by user + seed song.
+    const events = await this.getPlayEvents(userId);
+    const seedEvent = events
+      .filter((event) => event.completed)
+      .sort(
+        (a, b) =>
+          this.playedAtMs(b) - this.playedAtMs(a) ||
+          a.songId.localeCompare(b.songId),
+      )[0];
+    if (!seedEvent) {
+      return { title: 'Because you played', items: [] };
+    }
 
-      const seedSong = await this.songCatalogService.findById(seedEvent.songId);
-      if (!seedSong) {
-        return { title: 'Because you played', items: [] };
-      }
+    return this.cachedSection(
+      'because-you-played',
+      userId,
+      async () => {
+        const seedSong = await this.songCatalogService.findById(
+          seedEvent.songId,
+        );
+        if (!seedSong) {
+          return { title: 'Because you played', items: [] };
+        }
 
-      const tracks = await this.fetchSingleSeedRecommendations(
-        seedEvent.songId,
-        HomeService.MAX_ITEMS,
-      );
-      const items = await this.recommendationItems(
-        tracks,
-        new Set([seedEvent.songId]),
-      );
-      return this.finalize(`Because you played ${seedSong.trackName}`, items);
-    });
+        const tracks = await this.fetchSingleSeedRecommendations(
+          seedEvent.songId,
+          HomeService.MAX_ITEMS,
+        );
+        const items = await this.recommendationItems(
+          tracks,
+          new Set([seedEvent.songId]),
+        );
+        return this.finalize(`Because you played ${seedSong.trackName}`, items);
+      },
+      seedEvent.songId,
+    );
   }
 
   private async cachedSection(
     sectionKey: HomeSectionKey,
     userId: string,
     compute: () => Promise<HomeSection>,
+    cacheKeySuffix?: string,
   ): Promise<HomeSection> {
-    const cacheKey = `${userId}:${sectionKey}`;
+    const cacheKey = cacheKeySuffix
+      ? `${userId}:${sectionKey}:${cacheKeySuffix}`
+      : `${userId}:${sectionKey}`;
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.section;
@@ -204,16 +219,19 @@ export class HomeService {
       this.cache.delete(cacheKey);
     }
 
-    // Failures throw before this point and are never cached.
+    // Failures throw before this point and are never cached, and empty
+    // sections are not cached either so new plays show up right away.
     const section = await compute();
-    this.cache.set(cacheKey, {
-      expiresAt: Date.now() + this.sectionTtlMs[sectionKey],
-      section,
-    });
-    while (this.cache.size > HomeService.CACHE_MAX_ENTRIES) {
-      const oldest = this.cache.keys().next();
-      if (oldest.done) break;
-      this.cache.delete(oldest.value);
+    if (section.items.length > 0) {
+      this.cache.set(cacheKey, {
+        expiresAt: Date.now() + this.sectionTtlMs[sectionKey],
+        section,
+      });
+      while (this.cache.size > HomeService.CACHE_MAX_ENTRIES) {
+        const oldest = this.cache.keys().next();
+        if (oldest.done) break;
+        this.cache.delete(oldest.value);
+      }
     }
     return section;
   }
@@ -264,6 +282,8 @@ export class HomeService {
       bySong.set(event.songId, stats);
     }
 
+    // No slice here: callers filter first (e.g. rediscover drops recent
+    // songs) and only then take the top MAX_ITEMS.
     return [...bySong.values()]
       .filter((stats) => stats.count >= minCount)
       .sort(
@@ -271,8 +291,7 @@ export class HomeService {
           b.count - a.count ||
           b.lastPlayedAtMs - a.lastPlayedAtMs ||
           a.songId.localeCompare(b.songId),
-      )
-      .slice(0, HomeService.MAX_ITEMS);
+      );
   }
 
   private rankArtists(events: PlayEventRow[]): ArtistPlayStats[] {
@@ -310,23 +329,64 @@ export class HomeService {
   }
 
   private async libraryItems(songIds: string[]): Promise<HomeItem[]> {
-    const items: HomeItem[] = [];
-    for (const songId of songIds) {
-      const song = await this.songCatalogService.findById(songId);
-      if (song) {
-        items.push(this.toLibraryItem(song));
-      }
+    if (songIds.length === 0) {
+      return [];
     }
-    return items;
+    const songs = await this.querySongs(inArray(schema.songs.id, songIds));
+    const byId = new Map(
+      songs.map((song) => [song.id, this.toLibraryItem(song)]),
+    );
+    // Keep the ranking order, whatever order the query returned.
+    return songIds
+      .map((songId) => byId.get(songId))
+      .filter((item): item is HomeItem => item !== undefined);
   }
 
   private async recommendationItems(
     tracks: RecommendationTrack[],
     excludeSongIds: Set<string>,
   ): Promise<HomeItem[]> {
+    const youtubeIds = [
+      ...new Set(
+        tracks
+          .map((track) => track.youtubeId)
+          .filter((value): value is string => !!value),
+      ),
+    ];
+    const trackKeys = [
+      ...new Set(
+        tracks
+          .filter((track) => !track.youtubeId)
+          .map((track) => track.trackKey)
+          .filter((value): value is string => !!value),
+      ),
+    ];
+    const byYoutubeId = new Map(
+      (
+        await this.querySongsSafe(
+          inArray(schema.songs.youtubeId, youtubeIds),
+          youtubeIds.length === 0,
+        )
+      ).map((song) => [song.youtubeId, song]),
+    );
+    const byTrackKey = new Map(
+      (
+        await this.querySongsSafe(
+          inArray(schema.songs.trackKey, trackKeys),
+          trackKeys.length === 0,
+        )
+      )
+        .filter((song) => !!song.trackKey)
+        .map((song) => [song.trackKey as string, song]),
+    );
+
     const items: HomeItem[] = [];
     for (const track of tracks) {
-      const librarySong = await this.findLibrarySong(track);
+      const librarySong = track.youtubeId
+        ? byYoutubeId.get(track.youtubeId)
+        : track.trackKey
+          ? byTrackKey.get(track.trackKey)
+          : undefined;
       if (librarySong) {
         if (!excludeSongIds.has(librarySong.id)) {
           items.push(this.toLibraryItem(librarySong));
@@ -346,27 +406,36 @@ export class HomeService {
     return items;
   }
 
-  private async findLibrarySong(
-    track: RecommendationTrack,
-  ): Promise<Song | null> {
+  private async querySongsSafe(where: SQL, skip: boolean): Promise<Song[]> {
+    if (skip) {
+      return [];
+    }
     try {
-      if (track.youtubeId) {
-        return await this.songCatalogService.findByYoutubeId(track.youtubeId);
-      }
-      if (track.trackKey) {
-        return await this.songCatalogService.findByExternalOrTrackKey(
-          undefined,
-          track.trackKey,
-        );
-      }
-      return null;
+      return await this.querySongs(where);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `Library lookup failed for recommended track "${track.trackName}": ${message}`,
-      );
-      return null;
+      this.logger.warn(`Library lookup failed: ${message}`);
+      return [];
     }
+  }
+
+  private async querySongs(where: SQL): Promise<Song[]> {
+    const rows = await this.db.query.songs.findMany({
+      where,
+      with: {
+        artists: {
+          with: { artist: true },
+          orderBy: [asc(schema.songArtists.position)],
+        },
+      },
+    });
+    return rows.map(
+      (row) =>
+        ({
+          ...row,
+          artists: row.artists.map((songArtist) => songArtist.artist),
+        }) as Song,
+    );
   }
 
   private async fetchSingleSeedRecommendations(

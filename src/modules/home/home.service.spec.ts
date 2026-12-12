@@ -117,6 +117,32 @@ describe('HomeService', () => {
     ]);
   });
 
+  it('rediscover: recent songs are dropped before the top 20 are taken', async () => {
+    const recentIds = Array.from({ length: 25 }, (_, i) => `r${i + 1}`);
+    const events = [
+      ...recentIds.flatMap((id) => plays(id, [1, 2, 3, 4, 5])),
+      ...plays('o1', [40, 50, 60, 70, 80]),
+      ...plays('o2', [35, 45, 55, 65]),
+      ...plays('o3', [32, 42, 52]),
+      ...plays('o4', [60, 70, 80]),
+      ...plays('o5', [90, 100, 110]),
+    ];
+    const { service } = buildService(events, [
+      ...songIds(...recentIds),
+      ...songIds('o1', 'o2', 'o3', 'o4', 'o5'),
+    ]);
+
+    const section = await service.getRediscover('user-1');
+
+    expect(section.items.map((item) => item.songId)).toEqual([
+      'o1',
+      'o2',
+      'o3',
+      'o4',
+      'o5',
+    ]);
+  });
+
   it('artist-mix: seed song first, then recommendations from that seed only', async () => {
     const events = [
       ...plays('a1', [5, 6, 7, 8], {
@@ -141,21 +167,19 @@ describe('HomeService', () => {
       song('c1', 'Artist C'),
     ];
     const recommendation = {
-      getRecommendationsForSingleSeed: jest
-        .fn()
-        .mockResolvedValue([
-          recTrack('Seed Again', 'Artist A', { youtubeId: 'yt-a1' }),
-          recTrack('Library A2', 'Artist A', { youtubeId: 'yt-a2' }),
-          recTrack('Unknown One', 'Unknown Artist', {
-            youtubeId: 'yt-unknown-1',
-          }),
-          recTrack('Library C1', 'Artist C', { trackKey: 'key-c1' }),
-          recTrack('Unknown Two', 'Unknown Artist', {
-            trackKey: 'key-unknown-2',
-          }),
-        ]),
+      getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([
+        recTrack('Seed Again', 'Artist A', { youtubeId: 'yt-a1' }),
+        recTrack('Library A2', 'Artist A', { youtubeId: 'yt-a2' }),
+        recTrack('Unknown One', 'Unknown Artist', {
+          youtubeId: 'yt-unknown-1',
+        }),
+        recTrack('Library C1', 'Artist C', { trackKey: 'key-c1' }),
+        recTrack('Unknown Two', 'Unknown Artist', {
+          trackKey: 'key-unknown-2',
+        }),
+      ]),
     };
-    const { service } = buildService(events, songs, recommendation);
+    const { service, db } = buildService(events, songs, recommendation);
 
     const section = await service.getArtistMix('user-1');
 
@@ -163,6 +187,8 @@ describe('HomeService', () => {
       'a1',
       19,
     );
+    // One batched query for youtubeIds, one for trackKeys.
+    expect(db.query.songs.findMany).toHaveBeenCalledTimes(2);
     expect(section.title).toBe('Artist A Mix');
     expect(section.items.map((item) => item.songId)).toEqual([
       'a1',
@@ -240,16 +266,14 @@ describe('HomeService', () => {
       song('short-1', 'Short Artist'),
     ];
     const recommendation = {
-      getRecommendationsForSingleSeed: jest
-        .fn()
-        .mockResolvedValue([
-          recTrack('Seed Again', 'Seed Artist', { youtubeId: 'yt-seed-1' }),
-          ...['U1', 'U2', 'U3', 'U4', 'U5'].map((name) =>
-            recTrack(name, 'Unknown Artist', {
-              youtubeId: `yt-${name.toLowerCase()}`,
-            }),
-          ),
-        ]),
+      getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([
+        recTrack('Seed Again', 'Seed Artist', { youtubeId: 'yt-seed-1' }),
+        ...['U1', 'U2', 'U3', 'U4', 'U5'].map((name) =>
+          recTrack(name, 'Unknown Artist', {
+            youtubeId: `yt-${name.toLowerCase()}`,
+          }),
+        ),
+      ]),
     };
     const { service } = buildService(events, songs, recommendation);
 
@@ -322,11 +346,19 @@ describe('HomeService', () => {
     await service.getBecauseYouPlayed('user-1');
     nowMs += 2 * HOUR_MS;
     await service.getBecauseYouPlayed('user-1');
-    expect(db.select).toHaveBeenCalledTimes(1);
+    // Seed lookup hits the database on every request, but the cached
+    // recommendation payload is reused inside the 6h TTL.
+    expect(db.select).toHaveBeenCalledTimes(2);
+    expect(
+      recommendation.getRecommendationsForSingleSeed,
+    ).toHaveBeenCalledTimes(1);
 
     nowMs += 4 * HOUR_MS + 1;
     await service.getBecauseYouPlayed('user-1');
-    expect(db.select).toHaveBeenCalledTimes(2);
+    expect(db.select).toHaveBeenCalledTimes(3);
+    expect(
+      recommendation.getRecommendationsForSingleSeed,
+    ).toHaveBeenCalledTimes(2);
   });
 
   it('does not cache a YouTube failure and returns an HTTP error instead', async () => {
@@ -357,6 +389,104 @@ describe('HomeService', () => {
       recommendation.getRecommendationsForSingleSeed,
     ).toHaveBeenCalledTimes(2);
     expect(db.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an empty section', async () => {
+    const events = ['s1', 's2', 's3'].flatMap((id) => plays(id, [1, 2]));
+    const { service, db } = buildService(
+      events,
+      songIds('s1', 's2', 's3', 's4', 's5'),
+    );
+
+    await expect(service.getOnRepeat('user-1')).resolves.toEqual({
+      title: 'On Repeat',
+      items: [],
+    });
+    expect(db.select).toHaveBeenCalledTimes(1);
+
+    events.push(...plays('s4', [1, 2]), ...plays('s5', [1, 2]));
+    const section = await service.getOnRepeat('user-1');
+
+    expect(db.select).toHaveBeenCalledTimes(2);
+    expect(section.items.map((item) => item.songId)).toEqual([
+      's1',
+      's2',
+      's3',
+      's4',
+      's5',
+    ]);
+  });
+
+  it('because-you-played: a newly completed play changes the section', async () => {
+    const events = plays('seed-1', [1], { completed: true });
+    const recommendation = {
+      getRecommendationsForSingleSeed: jest.fn(async (seedSongId: string) =>
+        [
+          `${seedSongId}-t1`,
+          `${seedSongId}-t2`,
+          `${seedSongId}-t3`,
+          `${seedSongId}-t4`,
+          `${seedSongId}-t5`,
+        ].map((name) =>
+          recTrack(name, 'Unknown Artist', { youtubeId: `yt-${name}` }),
+        ),
+      ),
+    };
+    const { service, db } = buildService(
+      events,
+      [
+        song('seed-1', 'Seed Artist', { trackName: 'Seed One' }),
+        song('seed-2', 'Seed Artist', { trackName: 'Seed Two' }),
+      ],
+      recommendation,
+    );
+
+    const first = await service.getBecauseYouPlayed('user-1');
+    expect(first.title).toBe('Because you played Seed One');
+    expect(first.items.map((item) => item.trackName)).toContain('seed-1-t1');
+
+    events.push(...plays('seed-2', [0.04], { completed: true }));
+    const second = await service.getBecauseYouPlayed('user-1');
+    expect(second.title).toBe('Because you played Seed Two');
+    expect(second.items.map((item) => item.trackName)).toContain('seed-2-t1');
+    expect(recommendation.getRecommendationsForSingleSeed).toHaveBeenCalledWith(
+      'seed-2',
+      20,
+    );
+
+    const third = await service.getBecauseYouPlayed('user-1');
+    expect(third).toBe(second);
+    expect(
+      recommendation.getRecommendationsForSingleSeed,
+    ).toHaveBeenCalledTimes(2);
+    expect(db.select).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps ranking order with one batched song query', async () => {
+    const events = [
+      ...plays('s1', [1, 2, 3]),
+      ...plays('s2', [1, 9]),
+      ...plays('s3', [4, 10]),
+      ...plays('s4', [7, 14]),
+      ...plays('s5', [20, 25]),
+    ];
+    // Catalog rows come back in the opposite order to the ranking.
+    const { service, db, catalog } = buildService(
+      events,
+      songIds('s5', 's4', 's3', 's2', 's1'),
+    );
+
+    const section = await service.getOnRepeat('user-1');
+
+    expect(section.items.map((item) => item.songId)).toEqual([
+      's1',
+      's2',
+      's3',
+      's4',
+      's5',
+    ]);
+    expect(db.query.songs.findMany).toHaveBeenCalledTimes(1);
+    expect(catalog.findById).not.toHaveBeenCalled();
   });
 
   it('isolates cache and selection per user', async () => {
@@ -443,7 +573,10 @@ function recTrack(
 // Fake DB: the select chain returns the fixture plays for the userId (and
 // >=30s listened floor) taken from the service where clause, projected to
 // the columns the service selects.
-function createFakeDb(events: ReturnType<typeof plays>) {
+function createFakeDb(
+  events: ReturnType<typeof plays>,
+  songs: ReturnType<typeof song>[],
+) {
   const select = jest.fn(() => {
     let whereArg: any;
     const builder: any = {
@@ -485,7 +618,21 @@ function createFakeDb(events: ReturnType<typeof plays>) {
     };
     return builder;
   });
-  return { select };
+  const findMany = jest.fn(async (args: any) => {
+    const { params } = new PgDialect().sqlToQuery(args.where);
+    return songs
+      .filter(
+        (candidate) =>
+          params.includes(candidate.id) ||
+          params.includes(candidate.youtubeId) ||
+          (candidate.trackKey && params.includes(candidate.trackKey)),
+      )
+      .map((candidate) => ({
+        ...candidate,
+        artists: candidate.artists.map((artist) => ({ artist })),
+      }));
+  });
+  return { select, query: { songs: { findMany } } };
 }
 
 function buildService(
@@ -495,21 +642,11 @@ function buildService(
     getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([]),
   },
 ) {
-  const db = createFakeDb(events);
+  const db = createFakeDb(events, songs);
   const catalog = {
     findById: jest.fn(
       async (id: string) =>
         songs.find((candidate) => candidate.id === id) ?? null,
-    ),
-    findByYoutubeId: jest.fn(
-      async (youtubeId: string) =>
-        songs.find((candidate) => candidate.youtubeId === youtubeId) ?? null,
-    ),
-    findByExternalOrTrackKey: jest.fn(
-      async (_externalId: string | undefined, trackKey?: string) =>
-        (trackKey
-          ? songs.find((candidate) => candidate.trackKey === trackKey)
-          : undefined) ?? null,
     ),
   };
   const service = new HomeService(db as any, recommendation, catalog as any);
