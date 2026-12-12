@@ -381,12 +381,19 @@ export class HomeService {
     );
 
     const items: HomeItem[] = [];
+    const emittedLibraryIds = new Set<string>();
     for (const track of tracks) {
       const librarySong =
         (track.youtubeId ? byYoutubeId.get(track.youtubeId) : undefined) ??
         (track.trackKey ? byTrackKey.get(track.trackKey) : undefined);
       if (librarySong) {
-        if (!excludeSongIds.has(librarySong.id)) {
+        // Two recommendations can resolve to the same library song (one by
+        // youtubeId, one by trackKey); emit it only at its first occurrence.
+        if (
+          !excludeSongIds.has(librarySong.id) &&
+          !emittedLibraryIds.has(librarySong.id)
+        ) {
+          emittedLibraryIds.add(librarySong.id);
           items.push(this.toLibraryItem(librarySong));
         }
         continue;

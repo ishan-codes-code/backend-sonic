@@ -531,6 +531,74 @@ describe('HomeService', () => {
     ]);
   });
 
+  it('emits a library song only once when two recommendations resolve to it', async () => {
+    const events = plays('seed-1', [1], { completed: true });
+    const recommendation = {
+      getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([
+        recTrack('U1', 'Unknown Artist', { youtubeId: 'yt-u1' }),
+        recTrack('Via Youtube', 'Library Artist', { youtubeId: 'yt-lib' }),
+        recTrack('U2', 'Unknown Artist', { youtubeId: 'yt-u2' }),
+        recTrack('Via TrackKey', 'Library Artist', {
+          youtubeId: 'yt-not-in-library',
+          trackKey: 'key-lib',
+        }),
+        recTrack('Via Youtube Again', 'Library Artist', {
+          youtubeId: 'yt-lib',
+        }),
+        recTrack('U3', 'Unknown Artist', { youtubeId: 'yt-u3' }),
+        recTrack('U4', 'Unknown Artist', { youtubeId: 'yt-u4' }),
+      ]),
+    };
+    const { service } = buildService(
+      events,
+      [song('seed-1', 'Seed Artist'), song('lib', 'Library Artist')],
+      recommendation,
+    );
+
+    const section = await service.getBecauseYouPlayed('user-1');
+
+    expect(section.items.map((item) => item.songId)).toEqual([
+      null,
+      'lib',
+      null,
+      null,
+      null,
+    ]);
+    expect(section.items.map((item) => item.trackName)).toEqual([
+      'U1',
+      'Song lib',
+      'U2',
+      'U3',
+      'U4',
+    ]);
+  });
+
+  it('applies the 5-item minimum after library dedupe', async () => {
+    const events = plays('seed-1', [1], { completed: true });
+    const recommendation = {
+      getRecommendationsForSingleSeed: jest.fn().mockResolvedValue([
+        recTrack('Via Youtube', 'Library Artist', { youtubeId: 'yt-lib' }),
+        recTrack('Via TrackKey', 'Library Artist', {
+          trackKey: 'key-lib',
+        }),
+        recTrack('U1', 'Unknown Artist', { youtubeId: 'yt-u1' }),
+        recTrack('U2', 'Unknown Artist', { youtubeId: 'yt-u2' }),
+        recTrack('U3', 'Unknown Artist', { youtubeId: 'yt-u3' }),
+      ]),
+    };
+    const { service } = buildService(
+      events,
+      [song('seed-1', 'Seed Artist'), song('lib', 'Library Artist')],
+      recommendation,
+    );
+
+    // Five raw recommendations dedupe to four items, below the minimum.
+    await expect(service.getBecauseYouPlayed('user-1')).resolves.toEqual({
+      title: 'Because you played Song seed-1',
+      items: [],
+    });
+  });
+
   it('propagates library lookup failures instead of caching degraded items', async () => {
     const events = plays('seed-1', [1], { completed: true });
     const recommendation = {
