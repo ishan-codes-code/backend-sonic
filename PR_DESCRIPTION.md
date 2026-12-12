@@ -52,6 +52,8 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 - **`sessions`**: Durable session tracking linked to refresh token hashes.
 - **`songs`**: Unified global catalog.
   - Key fields: `youtubeId` (unique), `r2Key`, `normalizedTitle`, `normalizedArtist`, `trackKey`.
+- **`lyrics`**: One cached LRCLIB result per song (`songId` unique, FK to `songs` with cascade delete).
+  - Key fields: `status` (`synced` | `plain` | `instrumental` | `none`), `syncedLines` (jsonb `[{ t, text }]` in milliseconds), `plain`, `matchKey` (sha256 of `[title, artist, album, duration]` at fetch time; a mismatch refetches), `source`, `lrclibId`, `fetchedAt`, `expiresAt` (7-day TTL, set only for `none`).
 - **`playlist`**: User-owned song collections.
   - Supports `isSystem` (for Favorites, etc.), `isPublic`, and `thumbnailUrl` (string array of covers).
 - **`playlist_songs`**: Junction table with a mandatory `position` field for sequencing.
@@ -60,7 +62,7 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 
 - `src/apps/`: Entry points for API and Worker.
 - `src/modules/auth/`: JWT-based auth and automatic "Favorites" initialization.
-- `src/modules/songs/`: Granular song management (catalog, file handling, streaming, and YouTube resolution).
+- `src/modules/songs/`: Granular song management (catalog, file handling, streaming, YouTube resolution, and the LRCLIB lyrics cache: parser, client, matcher, service, controller).
 - `src/modules/playlist/`: CRUD operations with dynamic thumbnailing (mosaic of first 4 unique covers).
 - `src/modules/discovery/`: Genre-based discovery via Last.fm tags.
 - `src/modules/search/`: YouTube Music song search with a 5-minute cache.
@@ -136,6 +138,7 @@ Download reliability notes:
 ### Songs & Playback
 - `POST /songs/play`: Unified playback (returns ready URL or job ID). Accepts `{ songId }` or `{ trackName, artistName, albumName?, duration?, image?, externalId?/trackKey?/youtubeId? (at least one) }`; a usable `youtubeId` hint skips matching and downloads that video directly.
 - `GET /songs/job/:jobId`: Polling song processing status.
+- `GET /songs/:id/lyrics`: Cached LRCLIB lyrics for one song (JWT required; 404 for an unknown song). Returns `{ status, synced, plain, source }` from the `lyrics` cache, fetching from LRCLIB on a miss, an expired `none`, or any title/artist/album/duration change since the fetch; concurrent fetches for the same song share one request, and a transient LRCLIB failure returns 503 without caching.
 - `GET /songs/getAll`: Listing global catalog.
 - `POST /song/:id/correct` (body `{ url }`, YouTube link or bare id): user correction — downloads the video and swaps it into the SAME song row (playlists/history intact; skips only the expected-duration comparison — downloadAudio's 30–600s absolute limits still apply). `200 { changed: false }` when the link matches the current video; `201 { changed: true, type: 'job', jobId }` when a replace job was queued (poll `GET /song/job/:jobId`); `400` for a non-YouTube link; `404` for an unknown song; `409 { message, existingSongId }` when another row uses that video (`409 { message }` when the video is already being downloaded by another job). The worker job carries `replaceSongId`; stream URLs are cached by `r2Key` so the swap invalidates them.
 

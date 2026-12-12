@@ -6,6 +6,7 @@ import {
   timestamp,
   text,
   integer,
+  jsonb,
   uniqueIndex,
   index,
   primaryKey,
@@ -184,6 +185,27 @@ export const listeningEvents = pgTable(
   ],
 );
 
+// ─── Lyrics (LRCLIB cache, one row per song) ────────────────────────────────
+
+export const lyrics = pgTable('lyrics', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  songId: uuid('song_id')
+    .notNull()
+    .unique()
+    .references(() => songs.id, { onDelete: 'cascade' }),
+  status: text('status', {
+    enum: ['synced', 'plain', 'instrumental', 'none'],
+  }).notNull(),
+  syncedLines:
+    jsonb('synced_lines').$type<Array<{ t: number; text: string }>>(),
+  plain: text('plain'),
+  matchKey: text('match_key'),
+  source: text('source'),
+  lrclibId: integer('lrclib_id'),
+  fetchedAt: timestamp('fetched_at').defaultNow().notNull(),
+  expiresAt: timestamp('expires_at'),
+});
+
 // ─── Relations ───────────────────────────────────────────────────────────────
 
 export const tasteSignals = pgTable(
@@ -239,10 +261,21 @@ export const usersRelations = relations(users, ({ many }) => ({
   tasteSignals: many(tasteSignals),
 }));
 
-export const songsRelations = relations(songs, ({ many }) => ({
+export const songsRelations = relations(songs, ({ many, one }) => ({
   artists: many(songArtists),
   listeningEvents: many(listeningEvents),
   tasteSignals: many(tasteSignals),
+  lyrics: one(lyrics, {
+    fields: [songs.id],
+    references: [lyrics.songId],
+  }),
+}));
+
+export const lyricsRelations = relations(lyrics, ({ one }) => ({
+  song: one(songs, {
+    fields: [lyrics.songId],
+    references: [songs.id],
+  }),
 }));
 
 export const artistsRelations = relations(artists, ({ many }) => ({

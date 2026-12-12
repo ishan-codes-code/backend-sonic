@@ -8,6 +8,8 @@ import { SongJobsService } from './song-jobs.service';
 import { SongStreamService } from './song-stream.service';
 import { SongsService } from './songs.service';
 import { ArtistService } from './artist.service';
+import { LyricsService } from './lyrics.service';
+import { LrclibClientService } from './lrclib-client.service';
 import { YoutubeModule } from '../youtube/youtube.module';
 
 @Module({
@@ -18,6 +20,8 @@ import { YoutubeModule } from '../youtube/youtube.module';
     SongJobsService,
     SongStreamService,
     ArtistService,
+    LyricsService,
+    LrclibClientService,
   ],
   exports: [
     SongsService,
@@ -25,6 +29,8 @@ import { YoutubeModule } from '../youtube/youtube.module';
     SongJobsService,
     SongStreamService,
     ArtistService,
+    LyricsService,
+    LrclibClientService,
   ],
 })
 export class SongsModule {}

@@ -80,7 +80,7 @@ function createService(overrides: any = {}) {
     youtubeResolverService,
     artistService,
   );
-  return { service, songCatalogService, songJobsService, songStreamService, youtubeResolverService };
+  return { service, songCatalogService, songJobsService, songStreamService, youtubeResolverService, artistService };
 }
 
 describe('SongsService.play storage check', () => {
