@@ -2060,6 +2060,103 @@ describe('RecommendationService', () => {
       'Other One',
     ]);
   });
+
+  describe('getRecommendationsForSingleSeed', () => {
+    it('uses only the anchor seed, excludes it, and dedupes', async () => {
+      songCatalogService.findById.mockResolvedValue(
+        anchorSong('Anchor Song', 'Anchor Artist') as any,
+      );
+      listeningService.getUserHistory.mockResolvedValue([
+        historyEvent('history-1', 'History Song', 'History Artist'),
+      ] as any);
+      ytMusicService.getSimilarTracks.mockResolvedValue([
+        {
+          title: 'Anchor Similar',
+          artist: 'Similar Artist',
+          image: null,
+          duration: null,
+          trackKey: null,
+        },
+        {
+          title: 'Anchor Song',
+          artist: 'Anchor Artist',
+          image: null,
+          duration: null,
+          trackKey: null,
+        },
+        {
+          title: ' Anchor Similar ',
+          artist: 'Similar Artist',
+          image: null,
+          duration: null,
+          trackKey: null,
+        },
+      ]);
+
+      const tracks = await service.getRecommendationsForSingleSeed(
+        'anchor-song-id',
+        10,
+      );
+
+      expect(tracks.map((t) => t.trackName)).toEqual(['Anchor Similar']);
+      expect(ytMusicService.getSimilarTracks).toHaveBeenCalledTimes(1);
+      expect(ytMusicService.getSimilarTracks).toHaveBeenCalledWith(
+        'Anchor Song',
+        'Anchor Artist',
+        25,
+        undefined,
+      );
+      expect(listeningService.getUserHistory).not.toHaveBeenCalled();
+      expect(listeningService.getRecentTasteSignals).not.toHaveBeenCalled();
+    });
+
+    it('propagates similar-track fetch failures', async () => {
+      songCatalogService.findById.mockResolvedValue(
+        anchorSong('Anchor Song', 'Anchor Artist') as any,
+      );
+      ytMusicService.getSimilarTracks.mockRejectedValue(
+        new Error('youtube unavailable'),
+      );
+
+      await expect(
+        service.getRecommendationsForSingleSeed('anchor-song-id', 10),
+      ).rejects.toThrow('youtube unavailable');
+    });
+
+    it('returns [] without fetching when the anchor song is missing', async () => {
+      songCatalogService.findById.mockResolvedValue(null);
+
+      await expect(
+        service.getRecommendationsForSingleSeed('missing-id', 10),
+      ).resolves.toEqual([]);
+      expect(ytMusicService.getSimilarTracks).not.toHaveBeenCalled();
+    });
+
+    it('applies the per-artist limit before slicing', async () => {
+      songCatalogService.findById.mockResolvedValue(
+        anchorSong('Anchor Song', 'Anchor Artist') as any,
+      );
+      ytMusicService.getSimilarTracks.mockResolvedValue([
+        { title: 'Same One', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+        { title: 'Same Two', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+        { title: 'Same Three', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+        { title: 'Same Four', artist: 'Same Artist', image: null, duration: null, trackKey: null },
+        { title: 'Other One', artist: 'Other Artist', image: null, duration: null, trackKey: null },
+      ]);
+
+      const tracks = await service.getRecommendationsForSingleSeed(
+        'anchor-song-id',
+        4,
+      );
+
+      expect(tracks.map((t) => t.trackName)).toEqual([
+        'Same One',
+        'Same Two',
+        'Same Three',
+        'Other One',
+      ]);
+    });
+  });
 });
 
 function anchorSong(trackName: string, artistName: string) {

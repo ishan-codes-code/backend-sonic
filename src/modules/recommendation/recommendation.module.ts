@@ -10,5 +10,6 @@ import { SongCatalogService } from '../song/song-catalog.service';
   imports: [HttpModule, ListeningModule],
   controllers: [RecommendationController],
   providers: [YtMusicService, RecommendationService, SongCatalogService],
+  exports: [RecommendationService, SongCatalogService],
 })
-export class RecommendationModule { }
+export class RecommendationModule {}
