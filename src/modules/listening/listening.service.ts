@@ -13,9 +13,25 @@ import { ProgressSyncDto, RecordPlayDto } from './dto/listening.dto';
 import { TasteSignalDto } from './dto/taste-signal.dto';
 import { dbErrorDetails } from '../../shared/utils/db-error.utils';
 
+// Per user+song progress state for syncProgress. lastTime is in seconds on
+// the sample clock chosen in sampleTimeSeconds; lastSeenAtMs is the server
+// receive time used only for the 30-minute idle reset.
+interface ProgressTracker {
+  lastPosition: number;
+  lastTime: number;
+  heard: number;
+  locked: boolean;
+  lastSeenAtMs: number;
+}
+
 @Injectable()
 export class ListeningService {
   private readonly logger = new Logger(ListeningService.name);
+
+  private static readonly MAX_PROGRESS_TRACKERS = 10_000;
+  private static readonly PROGRESS_IDLE_RESET_MS = 30 * 60 * 1000;
+
+  private readonly progressTrackers = new Map<string, ProgressTracker>();
 
   constructor(
     @Inject(DRIZZLE_PROVIDER)
@@ -28,9 +44,15 @@ export class ListeningService {
         .update(schema.listeningEvents)
         .set({
           ...(dto.durationListenedSeconds !== undefined
-            ? { durationListenedSeconds: dto.durationListenedSeconds }
+            ? {
+                durationListenedSeconds: sql`GREATEST(COALESCE(${schema.listeningEvents.durationListenedSeconds}, 0), ${dto.durationListenedSeconds})`,
+              }
             : {}),
-          ...(dto.completed !== undefined ? { completed: dto.completed } : {}),
+          ...(dto.completed !== undefined
+            ? {
+                completed: sql`COALESCE(${schema.listeningEvents.completed}, false) OR ${dto.completed}`,
+              }
+            : {}),
         })
         .where(
           and(
@@ -65,7 +87,9 @@ export class ListeningService {
       orderBy: [desc(schema.listeningEvents.playedAt)],
     });
 
-    if (lastEvent) {
+    // A completed row is locked: never update it again, including playedAt.
+    // A replay that reaches 30s heard inserts a new row instead.
+    if (lastEvent && !lastEvent.completed) {
       const newDuration = dto.durationListenedSeconds ?? 0;
 
       const [updated] = await this.db
@@ -160,17 +184,74 @@ export class ListeningService {
 
   async syncProgress(userId: string, dto: ProgressSyncDto) {
     try {
-      // The player reports every 30s, so anything within 35s of the end counts
-      // as completed; the halfway check protects short songs.
-      const completed =
-        dto.duration > 0 &&
-        dto.duration - dto.position <= 35 &&
-        dto.position >= dto.duration / 2;
-      await this.recordPlay(userId, {
-        songId: dto.mediaId,
-        durationListenedSeconds: Math.floor(dto.position),
-        completed,
-      });
+      const duration = dto?.duration ?? 0;
+      const position = dto?.position ?? NaN;
+      if (
+        !dto?.mediaId ||
+        !(duration > 0) ||
+        !Number.isFinite(position) ||
+        position < 0
+      ) {
+        return { success: true };
+      }
+
+      const nowSeconds = this.sampleTimeSeconds(dto);
+      const seenAtMs = Date.now();
+      const key = `${userId}:${dto.mediaId}`;
+      let tracker = this.progressTrackers.get(key);
+      if (
+        tracker &&
+        seenAtMs - tracker.lastSeenAtMs >
+          ListeningService.PROGRESS_IDLE_RESET_MS
+      ) {
+        this.progressTrackers.delete(key);
+        tracker = undefined;
+      }
+
+      if (tracker?.locked && position > 35) {
+        // Tail report after completion: ignore until the song restarts.
+        tracker.lastPosition = position;
+        tracker.lastTime = nowSeconds;
+        tracker.lastSeenAtMs = seenAtMs;
+        this.rememberTracker(key, tracker);
+        return { success: true };
+      }
+
+      if (!tracker || tracker.locked) {
+        // First report, or a locked song restarting at <=35s: new session.
+        // A first position within 35s counts as heard from the start; a
+        // later first position (seek, server restart) counts nothing yet.
+        tracker = {
+          lastPosition: position,
+          lastTime: nowSeconds,
+          heard: position <= 35 ? position : 0,
+          locked: false,
+          lastSeenAtMs: seenAtMs,
+        };
+      } else {
+        const advance = position - tracker.lastPosition;
+        const elapsed = nowSeconds - tracker.lastTime;
+        if (advance > 0 && advance <= elapsed + 5 && elapsed <= 90) {
+          tracker.heard += advance;
+        }
+        tracker.lastPosition = position;
+        tracker.lastTime = nowSeconds;
+        tracker.lastSeenAtMs = seenAtMs;
+      }
+      this.rememberTracker(key, tracker);
+
+      if (tracker.heard >= 30) {
+        const completed =
+          duration - position <= 35 && tracker.heard >= duration / 2;
+        await this.recordPlay(userId, {
+          songId: dto.mediaId,
+          durationListenedSeconds: Math.floor(tracker.heard),
+          completed,
+        });
+        if (completed) {
+          tracker.locked = true;
+        }
+      }
       return { success: true };
     } catch (error) {
       // Return 200 (success: true) even on failure to not disrupt RNTP background syncs
@@ -181,6 +262,31 @@ export class ListeningService {
           `: ${message}`,
       );
       return { success: true };
+    }
+  }
+
+  private sampleTimeSeconds(dto: ProgressSyncDto): number {
+    // @rntp/player 5.13.0 stamps each tick with the device clock in the same
+    // tick that reads position/duration (seconds): System.currentTimeMillis()
+    // on Android, Date().timeIntervalSince1970 * 1000 on iOS. So timestamp
+    // (epoch ms) is the sample time; fall back to server receive time only
+    // when it is missing or unusable.
+    return dto.timestamp && Number.isFinite(dto.timestamp) && dto.timestamp > 0
+      ? dto.timestamp / 1000
+      : Date.now() / 1000;
+  }
+
+  private rememberTracker(key: string, tracker: ProgressTracker) {
+    this.progressTrackers.delete(key);
+    this.progressTrackers.set(key, tracker);
+    while (
+      this.progressTrackers.size > ListeningService.MAX_PROGRESS_TRACKERS
+    ) {
+      const oldest = this.progressTrackers.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      this.progressTrackers.delete(oldest);
     }
   }
 
@@ -252,7 +358,9 @@ export class ListeningService {
       .returning();
 
     if (!deleted) {
-      throw new NotFoundException('Listening event not found or you do not have permission to delete it');
+      throw new NotFoundException(
+        'Listening event not found or you do not have permission to delete it',
+      );
     }
 
     return { success: true, message: 'Listening event deleted successfully' };

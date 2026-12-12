@@ -65,9 +65,15 @@ export class ProgressSyncDto {
   @Min(0)
   position: number;
 
+  // Optional so a missing or non-positive duration reaches syncProgress,
+  // which ignores the report, instead of failing validation.
   @IsNumber()
-  duration: number;
+  @IsOptional()
+  duration?: number;
 
+  // Epoch milliseconds when the sample was taken on the device; optional
+  // so a missing value can fall back to the server receive time.
   @IsNumber()
-  timestamp: number;
+  @IsOptional()
+  timestamp?: number;
 }
