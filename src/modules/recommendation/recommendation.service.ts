@@ -99,6 +99,29 @@ export class RecommendationService {
     return diverse.slice(0, safeLimit);
   }
 
+  // Single-seed path for Home sections: results come from this seed only
+  // (no taste/history blending) and never include the seed itself. Unlike
+  // getRecommendationsForUser, which swallows per-seed fetch failures,
+  // failures here propagate so callers can surface an upstream error.
+  async getRecommendationsForSingleSeed(
+    seedSongId: string,
+    limit: number,
+  ): Promise<RecommendationTrack[]> {
+    const safeLimit = this.normalizeLimit(limit);
+    const seed = await this.getAnchorSeed(seedSongId);
+    if (!seed) {
+      return [];
+    }
+
+    const tracks = await this.fetchSeedTracks(seed);
+    const queue = this.buildQueue(
+      [{ seed, tracks }],
+      this.buildExclusionKeys([seed], []),
+    );
+
+    return this.applyArtistLimit(queue).slice(0, safeLimit);
+  }
+
   private async fetchSeedTracks(
     seed: RecentSeed,
   ): Promise<LastFmTrackMetadata[]> {

@@ -39,7 +39,7 @@ The application runs as two distinct processes:
 
 ### Module Layout
 
-- **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Discovery).
+- **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Discovery, Listening, Home).
 - **`WorkerModule`**: Composition in [src/apps/worker/worker.module.ts](/src/apps/worker/worker.module.ts). Houses the `SongProcessor` logic.
 
 ## Data Model
@@ -156,6 +156,13 @@ Download reliability notes:
 - Heard-time tracking (in-memory, per user + song, capped at 10,000 entries, reset after 30 minutes idle): a report adds `position - lastPosition` to `heard` only when that advance is positive, no more than elapsed + 5s, and elapsed is at most 90s (so seeks, rewinds, and long gaps add nothing, while 1–2 missed reports still count). A first report counts `position` as heard only when position is at most 35s. Nothing is written until heard reaches 30s; the stored `durationListenedSeconds` is the heard value and only ever increases.
 - Completion and locking: a row completes when `duration - position <= 35` and heard is at least `duration / 2`. A completed row is never updated again, including `playedAt`. Reports after completion are ignored until the song restarts (position back to at most 35s and below the last reported position, so repeated reports at the completion position stay tail reports); heard is capped at duration even when parts of the song are replayed; the restart is a new session that inserts a new row once it reaches 30s heard, even inside the 30-minute merge window. Uncompleted rows keep merging within 30 minutes as before.
 - `GET /listening/history`, `DELETE /listening/history/:id`, `POST /listening/taste-signal`: unchanged.
+
+### Home Sections
+
+- `GET /home/on-repeat` ("On Repeat"), `GET /home/rediscover` ("Rediscover"), `GET /home/artist-mix` ("<Artist> Mix"), `GET /home/because-you-played` ("Because you played <Song>"): JWT required, current user only. Each returns `{ title, items }` with at most 20 items of `{ songId|null, youtubeId|null, trackKey|null, trackName, artistName, image|null, duration|null }`; library songs always carry `songId`, and fewer than 5 items returns `items: []`. A "play" is a `listening_events` row with `durationListenedSeconds >= 30`.
+- Selection: on-repeat is songs with at least 2 plays in the last 30 days, by play count then most recent; rediscover is songs with at least 3 plays total and none in the last 30 days, by play count; artist-mix takes the primary artist with the most plays in the last 90 days, puts the user's most played song of theirs first, then single-seed recommendations; because-you-played seeds only from the most recent completed play and never includes it. Recommendation items that match a library song by `youtubeId` or `trackKey` carry its `songId`.
+- `RecommendationService.getRecommendationsForSingleSeed` is the single-seed path behind the last two sections: it reuses the same similar-track fetch, dedupe, and per-artist limit as `getRecommendationsForUser` but with no taste/history blending and with fetch failures propagated instead of swallowed. `GET /recommend` is unchanged.
+- Caching is in memory per user and section, capped at 1,000 entries: 1h for on-repeat and rediscover, 6h for artist-mix and because-you-played. Failures are not cached, and a YouTube failure answers `503` for that endpoint only instead of an empty success.
 
 ### Search & Discovery
 - `GET /search?q=...&limit=...`: Search YouTube Music songs (limit 1..20, default 10). Returns `[{ youtubeId, trackName, artistName, albumName, durationSec, image, source: 'ytm' }]`; filters out known durations < 30s or > 1200s; 5-minute cache; 503 when YTM is unavailable.
