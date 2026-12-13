@@ -28,7 +28,6 @@ const ENV_KEYS = [
   'WORKER_STREAM_URL',
   'JWT_PLAYBACK_SECRET',
   'YOUTUBE_API_KEY',
-  'LASTFM_API_KEY',
   'WORKER_SECRET',
   'PORT',
 ];
@@ -104,7 +103,6 @@ describe('SetupController local storage mode', () => {
       {
         STORAGE_MODE: 'local',
         YOUTUBE_API_KEY: 'youtube-key',
-        LASTFM_API_KEY: 'lastfm-key',
       },
       res,
     );
@@ -130,7 +128,6 @@ describe('SetupController local storage mode', () => {
       {
         STORAGE_MODE: 'local',
         YOUTUBE_API_KEY: 'youtube-key',
-        LASTFM_API_KEY: 'lastfm-key',
       },
       mockResponse(),
     );
@@ -218,7 +215,6 @@ describe('SetupController local storage mode', () => {
           {
             STORAGE_MODE: 'local',
             YOUTUBE_API_KEY: 'youtube-key',
-            LASTFM_API_KEY: 'lastfm-key',
           },
           mockResponse(),
         ),
@@ -256,7 +252,7 @@ describe('SetupController local storage mode', () => {
 
     const response = await controller.saveConfig(
       token,
-      { YOUTUBE_API_KEY: 'youtube-key', LASTFM_API_KEY: 'lastfm-key' },
+      { YOUTUBE_API_KEY: 'youtube-key' },
       mockResponse(),
     );
 

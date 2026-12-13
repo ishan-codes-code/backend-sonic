@@ -30,7 +30,6 @@ const ENV_KEYS = [
   'WORKER_STREAM_URL',
   'JWT_PLAYBACK_SECRET',
   'YOUTUBE_API_KEY',
-  'LASTFM_API_KEY',
   'WORKER_SECRET',
   'PORT',
 ];
@@ -38,7 +37,6 @@ const ENV_KEYS = [
 const BASE_SEED = {
   DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
   YOUTUBE_API_KEY: 'youtube-key',
-  LASTFM_API_KEY: 'lastfm-key',
 };
 
 const R2_SEED = {

@@ -146,7 +146,7 @@ export const songArtists = pgTable(
     artistId: uuid('artist_id')
       .notNull()
       .references(() => artists.id, { onDelete: 'cascade' }),
-    // 0 = primary/first artist, 1+ = featured artists (preserves Last.fm order)
+    // 0 = primary/first artist, 1+ = featured artists (in source order)
     position: integer('position').notNull().default(0),
   },
   (table) => [

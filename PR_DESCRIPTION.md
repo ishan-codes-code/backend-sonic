@@ -9,7 +9,7 @@ Sonic Backend is a modern NestJS API designed for high-performance music streami
 The system supports:
 - **Unified Playback**: A single `/songs/play` endpoint that resolves songs from various sources (global catalog, direct IDs, or YouTube).
 - **Intelligent Ingestion**: Background workers handle audio downloading (`yt-dlp`), normalization/conversion (`ffmpeg`), and secure storage (Cloudflare R2).
-- **Discovery Engine**: Genre-based track discovery and similar-song recommendations powered by Last.fm tags and metrics.
+- **Radio & Recommendations**: Similar-song recommendations from YouTube Music up-next, seeded from listening history and taste signals.
 - **Library & Playlists**: Structured user library with automated "Favorites" system and dynamic mosaic thumbnails.
 
 ## Purpose
@@ -28,7 +28,6 @@ The system balances shared storage efficiency with personal user experiences. Ea
 - **Queue**: In-memory worker queue; the API dispatches jobs to the worker over HTTP.
 - **Authentication**: JWT (Access & Refresh tokens with session persistence)
 - **Media**: `yt-dlp-wrap` for downloads, `ffmpeg-static` for audio processing
-- **Discovery**: Last.fm API (v2.0)
 
 ### Boot Flow
 
@@ -39,7 +38,7 @@ The application runs as two distinct processes:
 
 ### Module Layout
 
-- **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Discovery, Listening, Home).
+- **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Listening, Home).
 - **`WorkerModule`**: Composition in [src/apps/worker/worker.module.ts](/src/apps/worker/worker.module.ts). Houses the `SongProcessor` logic.
 
 ## Data Model
@@ -64,10 +63,9 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 - `src/modules/auth/`: JWT-based auth and automatic "Favorites" initialization.
 - `src/modules/songs/`: Granular song management (catalog, file handling, streaming, YouTube resolution, and the LRCLIB lyrics cache: parser, client, matcher, service, controller).
 - `src/modules/playlist/`: CRUD operations with dynamic thumbnailing (mosaic of first 4 unique covers).
-- `src/modules/discovery/`: Genre-based discovery via Last.fm tags.
 - `src/modules/search/`: YouTube Music song search with a 5-minute cache.
-- `src/modules/recommendation/`: Similarity-based discovery with caching.
-- `src/services/`: Shared cross-module services (e.g., `LastFmService`).
+- `src/modules/recommendation/`: Radio recommendations (YouTube Music up-next) with caching.
+- `src/services/`: YouTube Music client used by radio recommendations.
 - `src/infrastructure/`: Low-level integrations (DB, R2, Queue, Common Guards).
 
 ## Key Components
@@ -164,10 +162,9 @@ Download reliability notes:
 - `RecommendationService.getRecommendationsForSingleSeed` is the single-seed path behind the last two sections: it reuses the same similar-track fetch, dedupe, and per-artist limit as `getRecommendationsForUser` but with no taste/history blending and with fetch failures propagated instead of swallowed. `GET /recommend` is unchanged.
 - Caching is in memory per user and section, capped at 1,000 entries: 1h for on-repeat and rediscover, 6h for artist-mix and because-you-played. Failures and empty sections are not cached, and a YouTube failure answers `503` for that endpoint only instead of an empty success. Because-you-played resolves its seed from the database on every request and keys its 6h cache by user plus seed song, so a newly completed song changes the section immediately. Library and recommendation song lookups are batched (`inArray` by id, `youtubeId`, or `trackKey`) with ranking and recommendation order preserved; a `youtubeId` miss falls back to `trackKey`, and lookup failures propagate instead of caching degraded items.
 
-### Search & Discovery
+### Search & Recommendations
 - `GET /search?q=...&limit=...`: Search YouTube Music songs (limit 1..20, default 10). Returns `[{ youtubeId, trackName, artistName, albumName, durationSec, image, source: 'ytm' }]`; filters out known durations < 30s or > 1200s; 5-minute cache; 503 when YTM is unavailable.
-- `GET /discovery/genre?genre=...`: Get top tracks for a specific genre.
-- `GET /recommend?limit=...&seedSongId=...`: Similar tracks for the user (radio seeds from history/taste, YTM up-next). Items carry `youtubeId` for direct playback.
+- `GET /recommend?limit=...&seedSongId=...`: Similar tracks for the user (radio seeds from history/taste, YTM up-next). Items carry `youtubeId` for direct playback. There is no genre-based tracks endpoint.
 
 ### Admin storage (login + admin role; full API only, not SetupModule or worker)
 - `GET /admin/storage`: Current storage mode and R2 settings state (booleans only, never secrets).
@@ -184,6 +181,7 @@ Download reliability notes:
 ## Design Decisions
 
 - **Title/Artist Normalization**: All manual lookups use lowercase, trimmed, bracket-free strings to maximize hit rate.
+- **Track Key**: `songs.trackKey` is `<normalized title>-<normalized artist>` from `buildTrackKey` in `src/shared/utils/track.utils.ts`; the output is stored in the database, so its format must not change.
 - **Signed URLs**: Media is never public; R2 generates short-lived URLs for secure streaming.
 - **Heuristic Scoring**: YouTube resolution prioritizes "Topic" channels and "Official Video" tags to ensure quality audio.
 
@@ -197,4 +195,4 @@ Update this file before each `git push` if you change:
 - Route signatures or Request DTOs.
 - Background worker logic or job contracts.
 - Database schema (migrations).
-- External API integrations (Last.fm, YouTube).
+- External API integrations (YouTube Music, LRCLIB).

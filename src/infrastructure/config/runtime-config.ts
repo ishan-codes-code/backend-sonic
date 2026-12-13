@@ -43,7 +43,6 @@ const DEFAULTS: Record<string, string | undefined> = {
   YOUTUBE_API_KEY_BACKUP: undefined,
   YOUTUBE_API_KEY_PROD: undefined,
   CLOUDFLARE_ACCOUNT_ID: undefined,
-  LASTFM_API_KEY: undefined,
   YTDLP_COOKIES_PATH: undefined,
   USE_WS_DB: undefined,
   NODE_ENV: undefined,
