@@ -22,7 +22,6 @@ export const R2_SETUP_REQUIRED_KEYS = [
   'WORKER_STREAM_URL',
   'JWT_PLAYBACK_SECRET',
   'YOUTUBE_API_KEY',
-  'LASTFM_API_KEY',
 ] as const;
 
 /** Local mode needs no R2 keys, no worker stream URL, and no user-provided
@@ -30,7 +29,6 @@ export const R2_SETUP_REQUIRED_KEYS = [
 export const LOCAL_SETUP_REQUIRED_KEYS = [
   'DATABASE_URL',
   'YOUTUBE_API_KEY',
-  'LASTFM_API_KEY',
 ] as const;
 
 /** R2 credentials, worker stream URL, and playback secret managed by the

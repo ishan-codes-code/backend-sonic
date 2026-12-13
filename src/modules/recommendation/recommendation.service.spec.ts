@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { RecommendationService } from './recommendation.service';
-import type { LastFmTrackMetadata } from '../../services/lastfm.service';
+import type { TrackMetadata } from '../../shared/utils/track.utils';
 import { YtMusicService } from '../../services/ytmusic.service';
 import { ListeningService } from '../listening/listening.service';
 import { SongCatalogService } from '../song/song-catalog.service';
@@ -39,7 +39,7 @@ describe('RecommendationService', () => {
     );
   });
 
-  it('uses recent songs as seeds, merges similar tracks, dedupes, and returns lastfm ids', async () => {
+  it('uses recent songs as seeds, merges similar tracks, dedupes, and returns track keys', async () => {
     listeningService.getUserHistory.mockResolvedValue([
       historyEvent('seed-1', 'Seed One', 'Artist One'),
       historyEvent('seed-2', 'Seed Two', 'Artist Two'),
@@ -274,7 +274,7 @@ describe('RecommendationService', () => {
     ] as any);
     ytMusicService.getSimilarTracks.mockImplementation(
       () =>
-        new Promise<LastFmTrackMetadata[]>((resolve) =>
+        new Promise<TrackMetadata[]>((resolve) =>
           setTimeout(
             () =>
               resolve([
@@ -311,7 +311,7 @@ describe('RecommendationService', () => {
       ] as any);
       ytMusicService.getSimilarTracks.mockImplementation(
         () =>
-          new Promise<LastFmTrackMetadata[]>((resolve) =>
+          new Promise<TrackMetadata[]>((resolve) =>
             setTimeout(
               () =>
                 resolve([

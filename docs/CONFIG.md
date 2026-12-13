@@ -34,8 +34,10 @@ The API keys are `PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 `YOUTUBE_API_KEY_DEV`, `YOUTUBE_API_KEY_BACKUP`, `YOUTUBE_API_KEY_PROD`,
 `WORKER_URL`, `WORKER_SECRET`, `WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`,
 `API_CORS_ORIGIN`, `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, `R2_BUCKET`, `LASTFM_API_KEY`, `YTDLP_COOKIES_PATH`,
-`USE_WS_DB`, and `NODE_ENV`.
+`R2_SECRET_KEY`, `R2_BUCKET`, `YTDLP_COOKIES_PATH`,
+`USE_WS_DB`, and `NODE_ENV`. Keys that are no longer recognized and are left
+in `data/config.json` or the environment are ignored when the config loads,
+so they do not block startup.
 
 `STORAGE_MODE` is `"local"` or `"r2"`, settable through `POST /setup/config`
 or as an environment override like any other key. A missing or blank value
@@ -45,10 +47,10 @@ the environment, keeps setup required until fixed).
 Setup is complete only when every mode-required key is set and non-blank.
 In `r2` mode: `DATABASE_URL`, `R2_ACCOUNT_ID` (or legacy
 `CLOUDFLARE_ACCOUNT_ID`), `R2_ACCESS_KEY`, `R2_SECRET_KEY`, `R2_BUCKET`,
-`WORKER_STREAM_URL`, `JWT_PLAYBACK_SECRET`, `YOUTUBE_API_KEY`, and
-`LASTFM_API_KEY`. A trailing slash on `WORKER_STREAM_URL` is stripped when
+`WORKER_STREAM_URL`, `JWT_PLAYBACK_SECRET`, and `YOUTUBE_API_KEY`.
+A trailing slash on `WORKER_STREAM_URL` is stripped when
 the config loads, so stream URLs never contain `//`. In `local` mode only
-`DATABASE_URL`, `YOUTUBE_API_KEY`, and `LASTFM_API_KEY` are required: no R2
+`DATABASE_URL` and `YOUTUBE_API_KEY` are required: no R2
 keys, no `WORKER_STREAM_URL`, and no user-provided playback secret. When a
 local setup is saved and no playback secret exists anywhere (environment,
 request, or stored file), the API generates one and persists it alongside the
@@ -203,9 +205,9 @@ reports per-key configuration booleans and environment-locked keys.
 all mode-required keys except `DATABASE_URL` (which the Termux installer
 already stored) in one request, leaving out environment-locked keys: in `r2`
 mode that is `STORAGE_MODE` (optional, defaults to `"r2"`), the R2 keys,
-`WORKER_STREAM_URL`, `JWT_PLAYBACK_SECRET`, `YOUTUBE_API_KEY`, and
-`LASTFM_API_KEY`; in `local` mode it is `STORAGE_MODE: "local"` plus
-`YOUTUBE_API_KEY` and `LASTFM_API_KEY` (`JWT_PLAYBACK_SECRET` may be supplied
+`WORKER_STREAM_URL`, `JWT_PLAYBACK_SECRET`, and `YOUTUBE_API_KEY`; in
+`local` mode it is `STORAGE_MODE: "local"` plus `YOUTUBE_API_KEY`
+(`JWT_PLAYBACK_SECRET` may be supplied
 but is generated when omitted). A supplied `DATABASE_URL` must pass
 `select 1`; database migrations then run before values are saved. The API
 responds with migration status, the effective `storageMode`, and

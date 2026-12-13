@@ -1,5 +1,5 @@
 /**
- * Pure utility to split a raw artist string from Last.fm or YouTube
+ * Pure utility to split a raw artist string
  * into an array of individual artist names based on commas.
  *
  * Example: "Jasmine Sandlas, Shashwat Sachdev" -> ["Jasmine Sandlas", "Shashwat Sachdev"]

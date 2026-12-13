@@ -53,7 +53,6 @@ export class HealthController {
         'JWT_PLAYBACK_SECRET',
       ),
       YOUTUBE_API_KEY: this.configService.get<string>('YOUTUBE_API_KEY'),
-      LASTFM_API_KEY: this.configService.get<string>('LASTFM_API_KEY'),
     });
     const databaseUnconfigured = !databaseUrl;
     let db: 'ok' | 'down' | 'unconfigured' = databaseUnconfigured

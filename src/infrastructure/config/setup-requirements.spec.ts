@@ -20,7 +20,6 @@ function completeConfig(): SetupConfigValues {
     WORKER_STREAM_URL: 'https://worker.example.com',
     JWT_PLAYBACK_SECRET: 'playback-secret',
     YOUTUBE_API_KEY: 'youtube-key',
-    LASTFM_API_KEY: 'lastfm-key',
   };
 }
 
@@ -128,7 +127,6 @@ describe('local setup completeness', () => {
       STORAGE_MODE: 'local',
       DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
       YOUTUBE_API_KEY: 'youtube-key',
-      LASTFM_API_KEY: 'lastfm-key',
     };
   }
 
@@ -175,7 +173,6 @@ describe('local setup completeness', () => {
         WORKER_STREAM_URL: 'https://worker.example.com',
         JWT_PLAYBACK_SECRET: 'playback-secret',
         YOUTUBE_API_KEY: 'youtube-key',
-        LASTFM_API_KEY: 'lastfm-key',
       }),
     ).toBe(true);
   });
@@ -191,7 +188,6 @@ describe('local setup completeness', () => {
       WORKER_STREAM_URL: 'https://worker.example.com',
       JWT_PLAYBACK_SECRET: 'playback-secret',
       YOUTUBE_API_KEY: 'youtube-key',
-      LASTFM_API_KEY: 'lastfm-key',
     };
     expect(isSetupRequired(config)).toBe(false);
     delete config.WORKER_STREAM_URL;

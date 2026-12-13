@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { Innertube } from 'youtubei.js';
-import { buildLastFmTrackId, LastFmTrackMetadata } from './lastfm.service';
+import { buildTrackKey, TrackMetadata } from '../shared/utils/track.utils';
 
 const YTMUSIC_TIMEOUT_MS = 8000;
 const YTMUSIC_UPNEXT_TIMEOUT_MS = 4000;
@@ -233,7 +233,7 @@ export class YtMusicService implements OnModuleInit {
     artist: string,
     limit: number,
     seedVideoId?: string,
-  ): Promise<LastFmTrackMetadata[]> {
+  ): Promise<TrackMetadata[]> {
     if (!Number.isFinite(limit) || limit <= 0) return [];
     const sessionPromise = this.getInnertube();
     try {
@@ -306,7 +306,7 @@ export class YtMusicService implements OnModuleInit {
     artist: string,
     limit: number,
     seedVideoId?: string,
-  ): Promise<LastFmTrackMetadata[]> {
+  ): Promise<TrackMetadata[]> {
     const safeLimit = Math.floor(limit);
 
     const yt = await sessionPromise;
@@ -351,8 +351,8 @@ export class YtMusicService implements OnModuleInit {
     upNext: { contents?: unknown },
     seedId: string,
     safeLimit: number,
-  ): LastFmTrackMetadata[] {
-    const results: LastFmTrackMetadata[] = [];
+  ): TrackMetadata[] {
+    const results: TrackMetadata[] = [];
 
     for (const item of (upNext.contents ?? []) as unknown[]) {
       if (results.length >= safeLimit) break;
@@ -380,7 +380,7 @@ export class YtMusicService implements OnModuleInit {
           typeof video.duration?.seconds === 'number'
             ? video.duration.seconds
             : null,
-        trackKey: buildLastFmTrackId(mappedTitle, mappedArtist),
+        trackKey: buildTrackKey(mappedTitle, mappedArtist),
         youtubeId:
           typeof video.video_id === 'string' && video.video_id
             ? video.video_id

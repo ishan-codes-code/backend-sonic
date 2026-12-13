@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { LastFmTrackMetadata } from '../../services/lastfm.service';
+import { TrackMetadata } from '../../shared/utils/track.utils';
 import { YtMusicService } from '../../services/ytmusic.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
 import { normalizeString } from '../../shared/utils/string.utils';
@@ -9,7 +9,7 @@ import { dbErrorDetails } from '../../shared/utils/db-error.utils';
 
 interface SeedCacheEntry {
   expiresAt: number;
-  tracks: LastFmTrackMetadata[];
+  tracks: TrackMetadata[];
 }
 
 interface RecentSeed {
@@ -43,7 +43,7 @@ export class RecommendationService {
   private readonly seedCache = new Map<string, SeedCacheEntry>();
   private readonly inFlightSeedFetches = new Map<
     string,
-    Promise<LastFmTrackMetadata[]>
+    Promise<TrackMetadata[]>
   >();
   private readonly seedCacheTtlMs = 30 * 24 * 60 * 60 * 1000;
   private readonly seedCacheMaxEntries = 500;
@@ -124,7 +124,7 @@ export class RecommendationService {
 
   private async fetchSeedTracks(
     seed: RecentSeed,
-  ): Promise<LastFmTrackMetadata[]> {
+  ): Promise<TrackMetadata[]> {
     const key = `${seed.normalizedTrackName}:${normalizeString(seed.apiArtistName)}`;
     const startedAt = Date.now();
     const cached = this.getCachedSeedTracks(key);
@@ -181,7 +181,7 @@ export class RecommendationService {
     );
   }
 
-  private getCachedSeedTracks(key: string): LastFmTrackMetadata[] | undefined {
+  private getCachedSeedTracks(key: string): TrackMetadata[] | undefined {
     const entry = this.seedCache.get(key);
     if (!entry) return undefined;
     if (entry.expiresAt <= Date.now()) {
@@ -396,7 +396,7 @@ export class RecommendationService {
   }
 
   private buildQueue(
-    seedResults: Array<{ seed: RecentSeed; tracks: LastFmTrackMetadata[] }>,
+    seedResults: Array<{ seed: RecentSeed; tracks: TrackMetadata[] }>,
     recentKeys: Set<string>,
   ): RecommendationTrack[] {
     const candidates = new Map<string, ScoredCandidate>();

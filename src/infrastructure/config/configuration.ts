@@ -20,9 +20,6 @@ export default () => {
       // setup required (see setup-requirements) until it is fixed.
       mode: runtime.STORAGE_MODE === 'local' ? 'local' : 'r2',
     },
-    lastfm: {
-      apiKey: runtime.LASTFM_API_KEY,
-    },
     jwt: {
       accessSecret: runtime.JWT_ACCESS_SECRET,
       refreshSecret: runtime.JWT_REFRESH_SECRET,
