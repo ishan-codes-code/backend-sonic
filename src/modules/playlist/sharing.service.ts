@@ -11,7 +11,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { lastValueFrom } from 'rxjs';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
@@ -168,6 +168,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SharingService.name);
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private sweeping = false;
+  private readonly shareQueues = new Map<string, Promise<void>>();
 
   constructor(
     @Inject(DRIZZLE_PROVIDER)
@@ -294,6 +295,102 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * Run sharing operations for one playlist strictly one after another.
+   * Each task re-reads the playlist row when it runs, so queued work
+   * always acts on the latest state. The map entry is dropped when idle.
+   */
+  private enqueue(playlistId: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.shareQueues.get(playlistId) ?? Promise.resolve();
+    const run = previous.then(task, task);
+    const tail: Promise<void> = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.shareQueues.set(playlistId, tail);
+    void tail.then(() => {
+      if (this.shareQueues.get(playlistId) === tail) {
+        this.shareQueues.delete(playlistId);
+      }
+    });
+    return run;
+  }
+
+  /** Log-safe error identifier: a DB/code string or class name, never a message. */
+  private safeErrorCode(error: unknown): string {
+    const err: any = error;
+    const code = err?.code ?? err?.cause?.code;
+    if (typeof code === 'string' && code) return code;
+    return err?.constructor?.name ?? 'Error';
+  }
+
+  /**
+   * Set sharePending only when the playlist's current public state still
+   * matches the operation that just ran (re-read at clear/set time), so a
+   * late sync success cannot clear a newer revoke intent and vice versa.
+   */
+  private async setPendingIfState(
+    playlistId: string,
+    pending: boolean,
+    expectPublic: boolean,
+  ): Promise<void> {
+    const current: any = await this.db.query.playlist.findFirst({
+      where: eq(schema.playlist.id, playlistId),
+      columns: { isPublic: true },
+    });
+    if (!current || current.isPublic !== expectPublic) return;
+    await this.db
+      .update(schema.playlist)
+      .set({ sharePending: pending })
+      .where(eq(schema.playlist.id, playlistId));
+  }
+
+  /**
+   * Persist credentials of a just-created remote share. Returns false when
+   * no row was updated (playlist gone or no longer public); throws on DB
+   * failure. Callers must revoke the orphaned share on false/throw.
+   */
+  private async persistCreatedShare(
+    playlistId: string,
+    shareId: string,
+    shareSecret: string,
+    markPublic: boolean,
+  ): Promise<boolean> {
+    const where = markPublic
+      ? eq(schema.playlist.id, playlistId)
+      : and(
+          eq(schema.playlist.id, playlistId),
+          eq(schema.playlist.isPublic, true),
+        );
+    const rows = await this.db
+      .update(schema.playlist)
+      .set(
+        markPublic
+          ? { shareId, shareSecret, isPublic: true, sharePending: false }
+          : { shareId, shareSecret, sharePending: false },
+      )
+      .where(where)
+      .returning({ id: schema.playlist.id });
+    return rows.length > 0;
+  }
+
+  /** Revoke a just-created share that could not be recorded; queue it if that fails. */
+  private async revokeOrphanedShare(shareId: string, secret: string): Promise<void> {
+    try {
+      const done = await this.revokeRemote(shareId, secret);
+      if (!done) {
+        await this.db
+          .insert(schema.shareRevocations)
+          .values({ shareId, shareSecret: secret })
+          .onConflictDoNothing();
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to revoke orphaned share ${shareId} (${this.safeErrorCode(error)})`,
+      );
+    }
+  }
+
   private async setSharePending(playlistId: string, pending: boolean) {
     await this.db
       .update(schema.playlist)
@@ -309,6 +406,10 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * On failure the playlist stays private (`isPublic` unchanged).
    */
   async publish(playlistId: string): Promise<void> {
+    return this.enqueue(playlistId, () => this.doPublish(playlistId));
+  }
+
+  private async doPublish(playlistId: string): Promise<void> {
     const playlist: any = await this.loadPlaylist(playlistId);
     if (!playlist) {
       throw new NotFoundException('Playlist not found');
@@ -362,15 +463,23 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       throw this.unavailableError();
     }
 
-    await this.db
-      .update(schema.playlist)
-      .set({
+    // The share exists remotely now: never leave it unrecorded. If the
+    // credentials cannot be persisted, revoke it (or queue the revoke).
+    let persisted = false;
+    try {
+      persisted = await this.persistCreatedShare(
+        playlistId,
         shareId,
         shareSecret,
-        isPublic: true,
-        sharePending: false,
-      })
-      .where(eq(schema.playlist.id, playlistId));
+        true,
+      );
+    } catch {
+      persisted = false;
+    }
+    if (!persisted) {
+      await this.revokeOrphanedShare(shareId, shareSecret);
+      throw this.unavailableError();
+    }
     this.logger.log(`Published playlist ${playlistId} as share ${shareId}`);
   }
 
@@ -378,10 +487,14 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Push the current snapshot of a public playlist (PUT, or POST for a
-   * legacy public playlist that was never shared). Never throws; failures
-   * set `sharePending` so the sweep retries.
+   * legacy public playlist that was never shared or whose share is gone).
+   * Never throws; failures set `sharePending` so the sweep retries.
    */
   async syncNow(playlistId: string): Promise<void> {
+    return this.enqueue(playlistId, () => this.doSyncNow(playlistId));
+  }
+
+  private async doSyncNow(playlistId: string): Promise<void> {
     try {
       const playlist: any = await this.loadPlaylist(playlistId);
       if (!playlist || !playlist.isPublic || playlist.isSystem) return;
@@ -396,44 +509,57 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
           playlist.shareSecret,
         );
         if (this.is2xx(put.status)) {
-          await this.setSharePending(playlistId, false);
-        } else {
+          await this.setPendingIfState(playlistId, false, true);
+          return;
+        }
+        if (put.status !== 404) {
           this.logger.warn(
             `Sync PUT failed for share ${playlist.shareId} (status ${put.status}); will retry`,
           );
-          await this.setSharePending(playlistId, true);
+          await this.setPendingIfState(playlistId, true, true);
+          return;
         }
-        return;
+        // 404: sonic-web no longer knows this id; fall through to a fresh POST.
       }
 
       const post = await this.remote('post', '/api/playlists', body);
       const shareId = post.data?.id;
       const shareSecret = post.data?.secret;
       if (
-        this.is2xx(post.status) &&
-        typeof shareId === 'string' &&
-        shareId &&
-        typeof shareSecret === 'string' &&
-        shareSecret
+        !this.is2xx(post.status) ||
+        typeof shareId !== 'string' ||
+        !shareId ||
+        typeof shareSecret !== 'string' ||
+        !shareSecret
       ) {
-        await this.db
-          .update(schema.playlist)
-          .set({ shareId, shareSecret, sharePending: false })
-          .where(eq(schema.playlist.id, playlistId));
-      } else {
         this.logger.warn(
           `Sync POST failed for playlist ${playlistId} (status ${post.status}); will retry`,
         );
-        await this.setSharePending(playlistId, true);
+        await this.setPendingIfState(playlistId, true, true);
+        return;
+      }
+
+      let persisted = false;
+      try {
+        persisted = await this.persistCreatedShare(
+          playlistId,
+          shareId,
+          shareSecret,
+          false,
+        );
+      } catch {
+        persisted = false;
+      }
+      if (!persisted) {
+        await this.revokeOrphanedShare(shareId, shareSecret);
+        await this.setPendingIfState(playlistId, true, true);
       }
     } catch (error) {
       this.logger.warn(
-        `Sync failed for playlist ${playlistId}; will retry: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Sync failed for playlist ${playlistId}; will retry (${this.safeErrorCode(error)})`,
       );
       try {
-        await this.setSharePending(playlistId, true);
+        await this.setPendingIfState(playlistId, true, true);
       } catch {
         // Playlist may be gone; nothing durable to mark.
       }
@@ -469,17 +595,24 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * PUT and revive the same id).
    */
   async revokePlaylistShare(playlistId: string): Promise<void> {
+    return this.enqueue(playlistId, () => this.doRevokePlaylistShare(playlistId));
+  }
+
+  private async doRevokePlaylistShare(playlistId: string): Promise<void> {
     try {
       const playlist: any = await this.db.query.playlist.findFirst({
         where: eq(schema.playlist.id, playlistId),
       });
       if (!playlist?.shareId || !playlist?.shareSecret) return;
+      // Public again by the time this runs: a queued re-publish owns the
+      // share now, so the revoke must not fire.
+      if (playlist.isPublic) return;
 
       const done = await this.revokeRemote(
         playlist.shareId,
         playlist.shareSecret,
       );
-      await this.setSharePending(playlistId, !done);
+      await this.setPendingIfState(playlistId, !done, false);
       if (!done) {
         this.logger.warn(
           `Revoke pending for share ${playlist.shareId}; the sweep will retry`,
@@ -487,12 +620,10 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (error) {
       this.logger.warn(
-        `Revoke failed for playlist ${playlistId}; will retry: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Revoke failed for playlist ${playlistId}; will retry (${this.safeErrorCode(error)})`,
       );
       try {
-        await this.setSharePending(playlistId, true);
+        await this.setPendingIfState(playlistId, true, false);
       } catch {
         // Playlist may be gone.
       }
@@ -500,13 +631,20 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Revoke after the local playlist row is deleted. On failure the revoke
-   * is persisted in `share_revocations` for the sweep. Never throws.
+   * Revoke after the local playlist row is deleted. The pending revoke is
+   * inserted into `share_revocations` before the row delete (see
+   * PlaylistService.deletePlaylist); it is removed here only after the
+   * remote DELETE succeeds, and left for the sweep otherwise. Never throws.
    */
   async handleDeletedShare(shareId: string, secret: string): Promise<void> {
     try {
       const done = await this.revokeRemote(shareId, secret);
-      if (done) return;
+      if (done) {
+        await this.db
+          .delete(schema.shareRevocations)
+          .where(eq(schema.shareRevocations.shareId, shareId));
+        return;
+      }
       await this.db
         .insert(schema.shareRevocations)
         .values({ shareId, shareSecret: secret })
@@ -516,9 +654,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       );
     } catch (error) {
       this.logger.error(
-        `Failed to persist pending revoke for share ${shareId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Failed to handle deleted share ${shareId} (${this.safeErrorCode(error)})`,
       );
     }
   }
@@ -549,8 +685,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
         if (row.isPublic) {
           await this.syncNow(row.id);
         } else if (row.shareId && row.shareSecret) {
-          const done = await this.revokeRemote(row.shareId, row.shareSecret);
-          await this.setSharePending(row.id, !done);
+          await this.revokePlaylistShare(row.id);
         } else {
           await this.setSharePending(row.id, false);
         }
@@ -576,9 +711,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (error) {
       this.logger.error(
-        `Sharing sweep failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Sharing sweep failed (${this.safeErrorCode(error)})`,
       );
     } finally {
       this.sweeping = false;

@@ -97,7 +97,7 @@ function createService() {
     linkArtistsToSongs: jest.fn().mockResolvedValue(undefined),
   };
 
-  const updateChain = makeChain([]);
+  const updateChain = makeChain([{ id: 'pl-1' }]);
   db.update.mockReturnValue(updateChain);
 
   const service = new SharingService(
@@ -259,6 +259,55 @@ describe('SharingService.publish', () => {
   });
 });
 
+describe('SharingService orphaned share cleanup', () => {
+  it('revokes the created share when credential persistence throws', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(loadedPlaylist());
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: 'NewShare12', secret: 'new-secret' },
+    });
+    const deleteMock = jest.fn().mockResolvedValue({ status: 204, data: {} });
+    httpService.delete = deleteMock;
+    const failingChain = makeChain([]);
+    failingChain.returning = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('db down'), { code: 'XX000' }));
+    db.update.mockReturnValue(failingChain);
+
+    const err: any = await service.publish('pl-1').catch((e) => e);
+
+    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(err.getResponse().code).toBe('SHARING_UNAVAILABLE');
+    expect(deleteMock).toHaveBeenCalledTimes(1);
+    expect(deleteMock.mock.calls[0][1].headers.authorization).toBe(
+      'Bearer new-secret',
+    );
+    expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  it('queues a revocation when persistence updates 0 rows and the revoke fails', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(loadedPlaylist());
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: 'NewShare12', secret: 'new-secret' },
+    });
+    httpService.delete.mockResolvedValue({ status: 503, data: {} });
+    db.update.mockReturnValue(makeChain([])); // returning() resolves []
+    const insertChain = makeChain([]);
+    db.insert.mockReturnValue(insertChain);
+
+    const err: any = await service.publish('pl-1').catch((e) => e);
+
+    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(insertChain.values).toHaveBeenCalledWith({
+      shareId: 'NewShare12',
+      shareSecret: 'new-secret',
+    });
+  });
+});
+
 describe('SharingService sync / revoke', () => {
   it('syncNow PUTs the snapshot while public and clears pending', async () => {
     const { service, db, httpService, updateChain } = createService();
@@ -291,6 +340,31 @@ describe('SharingService sync / revoke', () => {
     await service.syncNow('pl-1');
 
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: true });
+  });
+
+  it('syncNow falls through to a fresh POST when PUT returns 404', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isPublic: true,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.put.mockResolvedValue({ status: 404, data: {} });
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: 'NewShare12', secret: 'new-secret' },
+    });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({
+      shareId: 'NewShare12',
+      shareSecret: 'new-secret',
+      sharePending: false,
+    });
   });
 
   it('revokePlaylistShare DELETEs and clears pending on success', async () => {
@@ -359,13 +433,16 @@ describe('SharingService sync / revoke', () => {
     });
   });
 
-  it('handleDeletedShare writes nothing when DELETE succeeds', async () => {
+  it('handleDeletedShare removes the revocation row when DELETE succeeds', async () => {
     const { service, db, httpService } = createService();
+    const deleteChain = makeChain([]);
+    db.delete.mockReturnValue(deleteChain);
     httpService.delete.mockResolvedValue({ status: 200, data: {} });
 
     await service.handleDeletedShare(SHARE_ID, SHARE_SECRET);
 
     expect(db.insert).not.toHaveBeenCalled();
+    expect(deleteChain.where).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -853,5 +930,210 @@ describe('SharingService.saveSharedPlaylist batching (500 tracks)', () => {
     // ~2 selects + 3 song chunks + 5 artist chunks + 5 link chunks +
     // 1 playlist + 5 playlist_songs chunks = O(chunks), not O(490 tracks).
     expect(stats().roundTrips).toBeLessThan(30);
+  });
+});
+
+describe('SharingService per-playlist serialization', () => {
+  function deferred<T = any>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: any) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+  const tick = () => new Promise((r) => setImmediate(r));
+
+  function makeLiveDb(row: any) {
+    const db: any = {
+      query: {
+        playlist: {
+          findFirst: jest.fn(async () => ({ ...row, songs: row.songs })),
+        },
+      },
+      select: jest.fn(),
+      update: jest.fn(),
+      insert: jest.fn(),
+      delete: jest.fn(),
+    };
+    const updateChain: any = {};
+    const self = () => updateChain;
+    updateChain.set = jest.fn((vals: any) => {
+      Object.assign(row, vals);
+      return updateChain;
+    });
+    updateChain.where = jest.fn(self);
+    updateChain.returning = jest.fn(async () => [{ id: row.id }]);
+    updateChain.then = (f?: any, r?: any) =>
+      Promise.resolve([{ id: row.id }]).then(f, r);
+    db.update.mockReturnValue(updateChain);
+
+    const insertChain: any = {};
+    const iself = () => insertChain;
+    insertChain.values = jest.fn(iself);
+    insertChain.onConflictDoNothing = jest.fn(iself);
+    insertChain.returning = jest.fn(async () => []);
+    insertChain.then = (f?: any, r?: any) => Promise.resolve([]).then(f, r);
+    db.insert.mockReturnValue(insertChain);
+
+    const deleteChain: any = {};
+    const dself = () => deleteChain;
+    deleteChain.where = jest.fn(dself);
+    deleteChain.then = (f?: any, r?: any) => Promise.resolve([]).then(f, r);
+    db.delete.mockReturnValue(deleteChain);
+
+    return { db, updateChain, insertChain, deleteChain };
+  }
+
+  function liveService(row: any, httpService: any) {
+    const { db } = makeLiveDb(row);
+    const service = new SharingService(
+      db,
+      httpService,
+      {
+        get: (key: string) =>
+          key === 'SONIC_WEB_URL' ? 'https://sonic.example/' : undefined,
+      } as any,
+      { findByYoutubeId: jest.fn() } as any,
+      {
+        linkArtistsToSongs: jest.fn().mockResolvedValue(undefined),
+      } as any,
+    );
+    return { service, db };
+  }
+
+  it('(a) unpublish then republish: late DELETE finishes before PUT, ends live with pending false', async () => {
+    const row = loadedPlaylist({
+      isPublic: false,
+      sharePending: true,
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+    });
+    const events: string[] = [];
+    const del = deferred();
+    const httpService: any = {
+      get: jest.fn(),
+      post: jest.fn(),
+      put: jest.fn(async () => {
+        events.push('put');
+        return { status: 200, data: {} };
+      }),
+      delete: jest.fn(() => {
+        events.push('delete-start');
+        return del.promise;
+      }),
+    };
+    const { service } = liveService(row, httpService);
+
+    const revokeP = service.revokePlaylistShare('pl-1');
+    await tick();
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
+
+    let publishDone = false;
+    const publishP = service.publish('pl-1').then(() => {
+      publishDone = true;
+    });
+    await tick();
+    expect(publishDone).toBe(false);
+    expect(httpService.put).not.toHaveBeenCalled();
+
+    del.resolve({ status: 204, data: {} });
+    await revokeP;
+    await publishP;
+
+    expect(events).toEqual(['delete-start', 'put']);
+    expect(row.isPublic).toBe(true);
+    expect(row.sharePending).toBe(false);
+  });
+
+  it('(b) overlapping edits end with the latest snapshot as the last PUT', async () => {
+    const row = loadedPlaylist({
+      isPublic: true,
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+    });
+    const putBodies: any[] = [];
+    const firstPut = deferred();
+    const httpService: any = {
+      get: jest.fn(),
+      post: jest.fn(),
+      put: jest.fn((_url: string, body: any) => {
+        putBodies.push(body);
+        return putBodies.length === 1
+          ? firstPut.promise
+          : Promise.resolve({ status: 200, data: {} });
+      }),
+      delete: jest.fn(),
+    };
+    const { service } = liveService(row, httpService);
+
+    const s1 = service.syncNow('pl-1');
+    await tick();
+    expect(putBodies).toHaveLength(1);
+    expect(putBodies[0].name).toBe('Mix');
+
+    row.name = 'Renamed';
+    const s2 = service.syncNow('pl-1');
+    firstPut.resolve({ status: 200, data: {} });
+    await s1;
+    await s2;
+
+    expect(putBodies).toHaveLength(2);
+    expect(putBodies[1].name).toBe('Renamed');
+  });
+
+  it('(c) two parallel first publishes produce exactly one POST', async () => {
+    const row = loadedPlaylist();
+    const httpService: any = {
+      get: jest.fn(),
+      post: jest
+        .fn()
+        .mockResolvedValue({
+          status: 201,
+          data: { id: SHARE_ID, secret: SHARE_SECRET },
+        }),
+      put: jest.fn().mockResolvedValue({ status: 200, data: {} }),
+      delete: jest.fn(),
+    };
+    const { service } = liveService(row, httpService);
+
+    await Promise.all([service.publish('pl-1'), service.publish('pl-1')]);
+
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(row.isPublic).toBe(true);
+    expect(row.shareId).toBe(SHARE_ID);
+  });
+
+  it('(d) a failed revoke is not cleared by a late sync success', async () => {
+    const row = loadedPlaylist({
+      isPublic: true,
+      sharePending: true,
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+    });
+    const putDef = deferred();
+    const httpService: any = {
+      get: jest.fn(),
+      post: jest.fn(),
+      put: jest.fn(() => putDef.promise),
+      delete: jest.fn().mockResolvedValue({ status: 503, data: {} }),
+    };
+    const { service } = liveService(row, httpService);
+
+    const syncP = service.syncNow('pl-1');
+    await tick();
+    // Unpublish commits while the PUT is in flight.
+    row.isPublic = false;
+    row.sharePending = true;
+    const revokeP = service.revokePlaylistShare('pl-1');
+    putDef.resolve({ status: 200, data: {} });
+    await syncP;
+    await revokeP;
+
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
+    expect(row.isPublic).toBe(false);
+    expect(row.sharePending).toBe(true);
   });
 });

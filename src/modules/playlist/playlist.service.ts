@@ -414,6 +414,10 @@ export class PlaylistService {
       this.playlistCache.delete(playlistId);
 
       if (playlist.isPublic) {
+        await this.db
+          .update(schema.playlist)
+          .set({ sharePending: true })
+          .where(eq(schema.playlist.id, playlistId));
         void this.sharingService
           .syncNow(playlistId)
           .finally(() => this.playlistCache.delete(playlistId));
@@ -503,6 +507,10 @@ export class PlaylistService {
       this.playlistCache.delete(playlistId);
 
       if (playlist.isPublic) {
+        await this.db
+          .update(schema.playlist)
+          .set({ sharePending: true })
+          .where(eq(schema.playlist.id, playlistId));
         void this.sharingService
           .syncNow(playlistId)
           .finally(() => this.playlistCache.delete(playlistId));
@@ -533,6 +541,25 @@ export class PlaylistService {
         throw new BadRequestException('System playlists cannot be deleted');
       }
 
+      // Durable revoke first: once the row (and its secret) is gone, a
+      // failed remote DELETE could never be retried. If this insert
+      // fails, abort the delete instead of losing the secret.
+      const shareId = (playlist as any).shareId;
+      const shareSecret = (playlist as any).shareSecret;
+      if (shareId && shareSecret) {
+        try {
+          await this.db
+            .insert(schema.shareRevocations)
+            .values({ shareId, shareSecret })
+            .onConflictDoNothing();
+        } catch (error: any) {
+          this.logger.error(
+            `Failed to persist pending revoke before playlist delete (${error?.code ?? error?.cause?.code ?? error?.constructor?.name ?? 'Error'})`,
+          );
+          throw new InternalServerErrorException('Failed to delete playlist');
+        }
+      }
+
       const result = (await this.playlistRepository.deletePlaylist(
         userId,
         playlistId,
@@ -556,11 +583,13 @@ export class PlaylistService {
       return {
         message: 'Playlist deleted successfully',
       };
-    } catch (error) {
-      if (error instanceof NotFoundException) {
+    } catch (error: any) {
+      if (error instanceof HttpException) {
         throw error;
       }
-      console.log('error:', error);
+      this.logger.error(
+        `Failed to delete playlist (${error?.code ?? error?.cause?.code ?? error?.constructor?.name ?? 'Error'})`,
+      );
       throw new InternalServerErrorException('Failed to delete playlist');
     }
   }
@@ -689,13 +718,21 @@ export class PlaylistService {
 
     try {
       // Name/description (and an immediate unpublish) land in the DB first;
-      // isPublic=true is only set by a successful publish below.
+      // isPublic=true is only set by a successful publish below. When the
+      // playlist is (or stays) public, sharePending=true is committed in
+      // this same update so the remote intent is durable before any HTTP.
+      const editingWhilePublic =
+        wasPublic &&
+        dto.isPublic !== false &&
+        (dto.name !== undefined || dto.description !== undefined);
       const setFields: Record<string, any> = {
         ...(dto.name !== undefined && { name: dto.name }),
         ...(dto.description !== undefined && {
           description: dto.description,
         }),
-        ...(dto.isPublic === false && wasPublic && { isPublic: false }),
+        ...(dto.isPublic === false &&
+          wasPublic && { isPublic: false, sharePending: true }),
+        ...(editingWhilePublic && { sharePending: true }),
       };
 
       if (Object.keys(setFields).length > 0) {

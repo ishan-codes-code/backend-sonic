@@ -49,7 +49,9 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
     insert: jest.fn(),
     ...overrides.db,
   } as any;
-  const playlistRepository = {} as any;
+  const playlistRepository = {
+    ...(overrides.playlistRepository ?? {}),
+  } as any;
   const playbackSessionService = {
     getOrCreatePlaybackToken: jest.fn().mockResolvedValue('token'),
     ...overrides.playbackSessionService,
@@ -81,14 +83,17 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
     configService,
     sharingService,
   );
-  return { service, db, sharingService, r2Service };
+  return { service, db, sharingService, r2Service, playlistRepository };
 }
 
 function makeInsertChain(result: any[] = []) {
   const chain: any = {};
   const self = () => chain;
   chain.values = jest.fn(self);
+  chain.onConflictDoNothing = jest.fn(self);
   chain.returning = jest.fn().mockResolvedValue(result);
+  chain.then = (onFulfilled?: any, onRejected?: any) =>
+    Promise.resolve(result).then(onFulfilled, onRejected);
   return chain;
 }
 
@@ -316,6 +321,68 @@ describe('PlaylistService sharing toggle', () => {
     expect((service as any).playlistCache.has('playlist-1')).toBe(false);
   });
 
+  it('unpublish commits sharePending=true before calling revoke', async () => {
+    const events: string[] = [];
+    const { service, db, sharingService } = createService();
+    const existingPublic = {
+      ...existingPrivate,
+      isPublic: true,
+      shareId: 'AbC123xYz9',
+      shareSecret: 's3cr3t-value',
+    };
+    db.query.playlist.findFirst.mockResolvedValueOnce(existingPublic);
+    const chain = makeUpdateChain([
+      { ...existingPublic, isPublic: false, sharePending: true },
+    ]);
+    chain.set.mockImplementation(() => {
+      events.push('db-update');
+      return chain;
+    });
+    db.update.mockReturnValue(chain);
+    sharingService.revokePlaylistShare.mockImplementation(async () => {
+      events.push('revoke');
+    });
+
+    await service.updatePlaylist('user-1', 'playlist-1', { isPublic: false });
+
+    expect(chain.set).toHaveBeenCalledWith({
+      isPublic: false,
+      sharePending: true,
+    });
+    expect(events).toEqual(['db-update', 'revoke']);
+  });
+
+  it('rename while public commits sharePending=true before syncNow', async () => {
+    const events: string[] = [];
+    const { service, db, sharingService } = createService();
+    const existingPublic = {
+      ...existingPrivate,
+      isPublic: true,
+      shareId: 'AbC123xYz9',
+      shareSecret: 's3cr3t-value',
+    };
+    db.query.playlist.findFirst.mockResolvedValueOnce(existingPublic);
+    const chain = makeUpdateChain([
+      { ...existingPublic, name: 'Renamed', sharePending: true },
+    ]);
+    chain.set.mockImplementation(() => {
+      events.push('db-update');
+      return chain;
+    });
+    db.update.mockReturnValue(chain);
+    sharingService.syncNow.mockImplementation(async () => {
+      events.push('sync');
+    });
+
+    await service.updatePlaylist('user-1', 'playlist-1', { name: 'Renamed' });
+
+    expect(chain.set).toHaveBeenCalledWith({
+      name: 'Renamed',
+      sharePending: true,
+    });
+    expect(events).toEqual(['db-update', 'sync']);
+  });
+
   it('PATCH isPublic=true on a system playlist is blocked', async () => {
     const { service, db, sharingService } = createService();
     db.query.playlist.findFirst.mockResolvedValueOnce({
@@ -356,5 +423,76 @@ describe('PlaylistService.addPlaylist', () => {
     expect(sharingService.publish).not.toHaveBeenCalled();
     expect(res.data.isPublic).toBe(false);
     expect(res.data.shareSecret).toBeUndefined();
+  });
+});
+
+describe('PlaylistService.deletePlaylist sharing', () => {
+  const sharedPlaylist = {
+    id: 'playlist-1',
+    isSystem: false,
+    isPublic: true,
+    shareId: 'AbC123xYz9',
+    shareSecret: 's3cr3t-value',
+    thumbnailUrl: [],
+  };
+
+  it('inserts the durable revocation before deleting the row', async () => {
+    const events: string[] = [];
+    const { service, db, sharingService } = createService(
+      {},
+      {
+        playlistRepository: {
+          findByIdAndUserId: jest.fn(async () => sharedPlaylist),
+          deletePlaylist: jest.fn(async () => {
+            events.push('delete-row');
+            return [sharedPlaylist];
+          }),
+        },
+      },
+    );
+    const insertChain = makeInsertChain([]);
+    insertChain.values.mockImplementation(() => {
+      events.push('insert-revocation');
+      return insertChain;
+    });
+    db.insert.mockReturnValue(insertChain);
+    sharingService.handleDeletedShare.mockImplementation(async () => {
+      events.push('remote-delete');
+    });
+
+    await service.deletePlaylist('user-1', 'playlist-1');
+
+    expect(insertChain.values).toHaveBeenCalledWith({
+      shareId: 'AbC123xYz9',
+      shareSecret: 's3cr3t-value',
+    });
+    expect(events).toEqual(['insert-revocation', 'delete-row', 'remote-delete']);
+  });
+
+  it('aborts the delete with 500 when the revocation insert fails', async () => {
+    const deleteRow = jest.fn(async () => [sharedPlaylist]);
+    const { service, db, sharingService } = createService(
+      {},
+      {
+        playlistRepository: {
+          findByIdAndUserId: jest.fn(async () => sharedPlaylist),
+          deletePlaylist: deleteRow,
+        },
+      },
+    );
+    const insertChain = makeInsertChain([]);
+    insertChain.then = (_onFulfilled?: any, onRejected?: any) =>
+      Promise.reject(
+        Object.assign(new Error('db down'), { code: 'XX000' }),
+      ).then(undefined, onRejected);
+    db.insert.mockReturnValue(insertChain);
+
+    const err: any = await service
+      .deletePlaylist('user-1', 'playlist-1')
+      .catch((e) => e);
+
+    expect(err.status).toBe(500);
+    expect(deleteRow).not.toHaveBeenCalled();
+    expect(sharingService.handleDeletedShare).not.toHaveBeenCalled();
   });
 });
