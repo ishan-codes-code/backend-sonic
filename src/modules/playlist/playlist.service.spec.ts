@@ -46,6 +46,7 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
   const db = {
     query: { playlist: { findFirst: jest.fn() } },
     update: jest.fn(),
+    insert: jest.fn(),
     ...overrides.db,
   } as any;
   const playlistRepository = {} as any;
@@ -81,6 +82,14 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
     sharingService,
   );
   return { service, db, sharingService, r2Service };
+}
+
+function makeInsertChain(result: any[] = []) {
+  const chain: any = {};
+  const self = () => chain;
+  chain.values = jest.fn(self);
+  chain.returning = jest.fn().mockResolvedValue(result);
+  return chain;
 }
 
 function makeUpdateChain(result: any[] = []) {
@@ -264,6 +273,49 @@ describe('PlaylistService sharing toggle', () => {
     expect(sharingService.publish).toHaveBeenCalledWith('playlist-1');
   });
 
+  it('deletes the playlist cache again after publish completes', async () => {
+    const { service, db, sharingService } = createService();
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(existingPrivate)
+      .mockResolvedValueOnce({
+        ...existingPrivate,
+        isPublic: true,
+        shareId: 'AbC123xYz9',
+        shareSecret: 's3cr3t-value',
+      });
+    db.update.mockReturnValue(makeUpdateChain([existingPrivate]));
+    // Simulate a load racing the publish and re-caching a stale snapshot.
+    sharingService.publish.mockImplementation(async () => {
+      (service as any).playlistCache.set('playlist-1', { stale: true });
+    });
+
+    await service.updatePlaylist('user-1', 'playlist-1', { isPublic: true });
+
+    expect((service as any).playlistCache.has('playlist-1')).toBe(false);
+  });
+
+  it('deletes the playlist cache again after syncNow completes', async () => {
+    const { service, db, sharingService } = createService();
+    const existingPublic = {
+      ...existingPrivate,
+      isPublic: true,
+      shareId: 'AbC123xYz9',
+      shareSecret: 's3cr3t-value',
+    };
+    db.query.playlist.findFirst.mockResolvedValueOnce(existingPublic);
+    db.update.mockReturnValue(
+      makeUpdateChain([{ ...existingPublic, name: 'Renamed' }]),
+    );
+    sharingService.syncNow.mockImplementation(async () => {
+      (service as any).playlistCache.set('playlist-1', { stale: true });
+    });
+
+    await service.updatePlaylist('user-1', 'playlist-1', { name: 'Renamed' });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect((service as any).playlistCache.has('playlist-1')).toBe(false);
+  });
+
   it('PATCH isPublic=true on a system playlist is blocked', async () => {
     const { service, db, sharingService } = createService();
     db.query.playlist.findFirst.mockResolvedValueOnce({
@@ -276,5 +328,33 @@ describe('PlaylistService sharing toggle', () => {
       service.updatePlaylist('user-1', 'playlist-1', { isPublic: true }),
     ).rejects.toThrow(/cannot be shared/);
     expect(sharingService.publish).not.toHaveBeenCalled();
+  });
+});
+
+describe('PlaylistService.addPlaylist', () => {
+  it('always creates private and ignores dto.isPublic', async () => {
+    const { service, db, sharingService } = createService();
+    const insertChain = makeInsertChain([
+      {
+        id: 'pl-new',
+        name: 'X',
+        isPublic: false,
+        shareId: null,
+        shareSecret: 'strip-me',
+      },
+    ]);
+    db.insert.mockReturnValue(insertChain);
+
+    const res: any = await service.addPlaylist('user-1', {
+      name: ' X ',
+      isPublic: true,
+    } as any);
+
+    expect(insertChain.values).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'X', isPublic: false, isSystem: false }),
+    );
+    expect(sharingService.publish).not.toHaveBeenCalled();
+    expect(res.data.isPublic).toBe(false);
+    expect(res.data.shareSecret).toBeUndefined();
   });
 });

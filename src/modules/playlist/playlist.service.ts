@@ -64,9 +64,9 @@ export class PlaylistService {
     }
 
     try {
-      // Created private first: isPublic means "published on sonic-web", so
-      // the flag only flips after a successful publish below.
-      let [newPlaylist] = (await this.db
+      // Always created private; dto.isPublic is ignored here. Publishing
+      // happens only via PATCH isPublic once the playlist has songs.
+      const [newPlaylist] = (await this.db
         .insert(schema.playlist)
         .values({
           name: dto.name.trim(),
@@ -76,14 +76,6 @@ export class PlaylistService {
           isSystem: false, // important → user created playlist
         })
         .returning()) as any;
-
-      if (dto.isPublic) {
-        await this.sharingService.publish(newPlaylist.id);
-        const refreshed = await this.db.query.playlist.findFirst({
-          where: eq(schema.playlist.id, newPlaylist.id),
-        });
-        if (refreshed) newPlaylist = refreshed;
-      }
 
       return {
         message: 'Playlist created successfully',
@@ -422,7 +414,9 @@ export class PlaylistService {
       this.playlistCache.delete(playlistId);
 
       if (playlist.isPublic) {
-        void this.sharingService.syncNow(playlistId);
+        void this.sharingService
+          .syncNow(playlistId)
+          .finally(() => this.playlistCache.delete(playlistId));
       }
 
       return {
@@ -509,7 +503,9 @@ export class PlaylistService {
       this.playlistCache.delete(playlistId);
 
       if (playlist.isPublic) {
-        void this.sharingService.syncNow(playlistId);
+        void this.sharingService
+          .syncNow(playlistId)
+          .finally(() => this.playlistCache.delete(playlistId));
       }
 
       return {
@@ -745,9 +741,15 @@ export class PlaylistService {
     this.playlistCache.delete(playListId);
 
     // false → true: the user waits on sonic-web; on failure the playlist
-    // stays private (name/description edits above remain saved).
+    // stays private (name/description edits above remain saved). The cache
+    // is dropped again after publish settles so a load that raced the
+    // publish cannot keep serving the pre-publish snapshot.
     if (dto.isPublic === true && !wasPublic) {
-      await this.sharingService.publish(playListId);
+      try {
+        await this.sharingService.publish(playListId);
+      } finally {
+        this.playlistCache.delete(playListId);
+      }
       const refreshed = await this.db.query.playlist.findFirst({
         where: eq(schema.playlist.id, playListId),
       });
@@ -756,7 +758,9 @@ export class PlaylistService {
 
     // true → false: revoke without making the request wait on sonic-web.
     if (dto.isPublic === false && wasPublic) {
-      void this.sharingService.revokePlaylistShare(playListId);
+      void this.sharingService
+        .revokePlaylistShare(playListId)
+        .finally(() => this.playlistCache.delete(playListId));
       return this.stripShareSecret(updatedPlaylist);
     }
 
@@ -767,7 +771,9 @@ export class PlaylistService {
         dto.description !== undefined ||
         dto.isPublic === true)
     ) {
-      void this.sharingService.syncNow(playListId);
+      void this.sharingService
+        .syncNow(playListId)
+        .finally(() => this.playlistCache.delete(playListId));
     }
 
     return this.stripShareSecret(updatedPlaylist);

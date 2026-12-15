@@ -6,6 +6,7 @@ import {
   parseLocalR2Key,
 } from '../../infrastructure/storage/local-storage';
 import { SongCatalogService } from '../song/song-catalog.service';
+import { ArtistService } from '../song/artist.service';
 import {
   buildPlaceholderR2Key,
   buildSonicWebBody,
@@ -93,6 +94,7 @@ function createService() {
   };
   const artistService: any = {
     linkArtistsToSong: jest.fn().mockResolvedValue(undefined),
+    linkArtistsToSongs: jest.fn().mockResolvedValue(undefined),
   };
 
   const updateChain = makeChain([]);
@@ -319,6 +321,18 @@ describe('SharingService sync / revoke', () => {
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
+  it('revoke treats 403 as done (stored secret rejected)', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({ shareId: SHARE_ID, shareSecret: SHARE_SECRET }),
+    );
+    httpService.delete.mockResolvedValue({ status: 403, data: {} });
+
+    await service.revokePlaylistShare('pl-1');
+
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
   it('revoke sets sharePending on other failures', async () => {
     const { service, db, httpService, updateChain } = createService();
     db.query.playlist.findFirst.mockResolvedValue(
@@ -404,6 +418,18 @@ describe('SharingService sweep', () => {
 
     expect(httpService.delete).toHaveBeenCalledTimes(2);
     expect(deleteChain.where).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a revocation row on 403', async () => {
+    const { service, db, httpService } = createService();
+    queueSelects(db, [[], [{ shareId: SHARE_ID, shareSecret: SHARE_SECRET }]]);
+    const deleteChain = makeChain([]);
+    db.delete.mockReturnValue(deleteChain);
+    httpService.delete.mockResolvedValue({ status: 403, data: {} });
+
+    await service.sweepNow();
+
+    expect(deleteChain.where).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a revocation row when DELETE still fails', async () => {
@@ -519,17 +545,21 @@ describe('SharingService.saveSharedPlaylist', () => {
 
   function setupSave(opts: {
     existingNames?: any[];
+    existingSongs?: any[];
     createdName?: string;
   } = {}) {
     const ctx = createService();
-    const { db, httpService, songCatalogService } = ctx;
+    const { db, httpService } = ctx;
     httpService.get.mockResolvedValue({
       status: 200,
       data: { name: 'Mix', description: 'shared desc', tracks: snapshotTracks },
     });
-    queueSelects(db, [opts.existingNames ?? []]);
+    queueSelects(db, [
+      opts.existingSongs ?? [{ id: 'song-existing', youtubeId: YT_A }],
+      opts.existingNames ?? [],
+    ]);
 
-    const songInsertChain = makeChain([{ id: 'song-new' }]);
+    const songInsertChain = makeChain([{ id: 'song-new', youtubeId: YT_B }]);
     const playlistInsertChain = makeChain([
       { id: 'pl-new', name: opts.createdName ?? 'Mix' },
     ]);
@@ -540,10 +570,6 @@ describe('SharingService.saveSharedPlaylist', () => {
       if (table === schema.playlist) return playlistInsertChain;
       return makeChain([]);
     });
-    songCatalogService.findByYoutubeId
-      .mockResolvedValueOnce({ id: 'song-existing' })
-      .mockResolvedValueOnce(null);
-
     return { ...ctx, songInsertChain, playlistInsertChain, playlistSongsChain };
   }
 
@@ -557,16 +583,15 @@ describe('SharingService.saveSharedPlaylist', () => {
 
     // New song: deterministic placeholder r2Key, no download fields faked.
     expect(songInsertChain.values).toHaveBeenCalledTimes(1);
-    const inserted = songInsertChain.values.mock.calls[0][0];
+    const inserted = songInsertChain.values.mock.calls[0][0][0];
     expect(inserted.youtubeId).toBe(YT_B);
     expect(inserted.r2Key).toBe(`pending/${YT_B}.pending`);
     expect(inserted.trackName).toBe('New Song!');
     expect(inserted.normalizedTrackName).toBe('new song');
     expect(inserted.duration).toBe(179);
     expect(inserted.image).toBe('https://img.example/b.jpg');
-    expect(artistService.linkArtistsToSong).toHaveBeenCalledWith('song-new', [
-      'Artist X',
-      'Artist Y',
+    expect(artistService.linkArtistsToSongs).toHaveBeenCalledWith([
+      { songId: 'song-new', names: ['Artist X', 'Artist Y'] },
     ]);
 
     // Created playlist is private, with the first images as thumbnail.
@@ -599,12 +624,18 @@ describe('SharingService.saveSharedPlaylist', () => {
 
   it('never saves over the reserved Favorites name', async () => {
     const ctx = createService();
-    const { db, httpService, songCatalogService } = ctx;
+    const { db, httpService } = ctx;
     httpService.get.mockResolvedValue({
       status: 200,
       data: { name: 'Favorites', description: null, tracks: snapshotTracks },
     });
-    queueSelects(db, [[]]);
+    queueSelects(db, [
+      [
+        { id: 'song-a', youtubeId: YT_A },
+        { id: 'song-b', youtubeId: YT_B },
+      ],
+      [],
+    ]);
     const playlistInsertChain = makeChain([
       { id: 'pl-new', name: 'Favorites (2)' },
     ]);
@@ -613,8 +644,6 @@ describe('SharingService.saveSharedPlaylist', () => {
       if (table === schema.songs) return makeChain([{ id: 'song-x' }]);
       return makeChain([]);
     });
-    songCatalogService.findByYoutubeId.mockResolvedValue({ id: 'song-existing' });
-
     const res = await ctx.service.saveSharedPlaylist('user-1', SHARE_ID);
 
     expect(res.name).toBe('Favorites (2)');
@@ -656,5 +685,173 @@ describe('placeholder r2Key', () => {
     });
     expect(updated.r2Key).toBe(`songs/${YT_B}.m4a`);
     expect(isPlaceholderR2Key(updated.r2Key)).toBe(false);
+  });
+});
+
+describe('SharingService.saveSharedPlaylist batching (500 tracks)', () => {
+  function makeCountingDb(
+    existingByYoutubeId: Map<string, string>,
+    existingNames: any[],
+  ) {
+    const insertCalls: Array<{ table: any; values: any }> = [];
+    let selectCalls = 0;
+    let insertValuesCalls = 0;
+    const artistIdByNorm = new Map<string, string>();
+    let artistSeq = 0;
+    const selectQueue: any[][] = [
+      [...existingByYoutubeId].map(([youtubeId, id]) => ({ id, youtubeId })),
+      existingNames,
+    ];
+
+    const chainFor = (table: any) => {
+      const chain: any = { __values: undefined };
+      const self = () => chain;
+      chain.from = jest.fn(self);
+      chain.where = jest.fn(self);
+      chain.set = jest.fn(self);
+      chain.onConflictDoNothing = jest.fn(self);
+      chain.values = jest.fn((v: any) => {
+        chain.__values = v;
+        insertValuesCalls++;
+        insertCalls.push({ table, values: v });
+        return chain;
+      });
+      chain.returning = jest.fn(async () => {
+        const v = chain.__values;
+        if (table === schema.songs) {
+          return (v as any[]).map((r: any) => ({
+            id: existingByYoutubeId.get(r.youtubeId) ?? `new-${r.youtubeId}`,
+            youtubeId: r.youtubeId,
+          }));
+        }
+        if (table === schema.artists) {
+          return (v as any[]).map((r: any) => {
+            if (!artistIdByNorm.has(r.normalizedName)) {
+              artistIdByNorm.set(r.normalizedName, `artist-${++artistSeq}`);
+            }
+            return {
+              id: artistIdByNorm.get(r.normalizedName),
+              normalizedName: r.normalizedName,
+            };
+          });
+        }
+        if (table === schema.playlist) {
+          return [{ id: 'pl-500', name: v.name }];
+        }
+        return [];
+      });
+      chain.then = (f?: any, r?: any) => Promise.resolve([]).then(f, r);
+      return chain;
+    };
+
+    const db: any = {
+      query: { playlist: { findFirst: jest.fn() } },
+      select: jest.fn(() => {
+        selectCalls++;
+        const res = selectQueue.shift() ?? [];
+        const chain: any = {};
+        const self = () => chain;
+        chain.from = jest.fn(self);
+        chain.where = jest.fn(self);
+        chain.then = (f?: any, r?: any) => Promise.resolve(res).then(f, r);
+        return chain;
+      }),
+      insert: jest.fn((table: any) => chainFor(table)),
+      update: jest.fn(() => chainFor(undefined)),
+      delete: jest.fn(() => {
+        const chain: any = {};
+        const self = () => chain;
+        chain.where = jest.fn(self);
+        chain.then = (f?: any, r?: any) => Promise.resolve([]).then(f, r);
+        return chain;
+      }),
+    };
+
+    return {
+      db,
+      insertCalls,
+      stats: () => ({
+        selectCalls,
+        insertValuesCalls,
+        roundTrips: selectCalls + insertValuesCalls,
+      }),
+    };
+  }
+
+  it('keeps DB round trips O(chunks) with order and dedupe preserved', async () => {
+    const yt = (i: number) => `t${String(i).padStart(10, '0')}`;
+    const existing = new Map<string, string>();
+    for (let i = 0; i < 250; i++) existing.set(yt(i), `existing-${i}`);
+    // 500 snapshot tracks; the last 10 duplicate the first 10 youtubeIds.
+    const tracks = Array.from({ length: 500 }, (_, i) => {
+      const n = i < 490 ? i : i - 490;
+      return {
+        youtubeId: yt(n),
+        trackName: `Track ${n}`,
+        artists: [`Artist ${n}`],
+        duration: 180,
+        image: `https://img.example/${n}.jpg`,
+      };
+    });
+
+    const { db, insertCalls, stats } = makeCountingDb(existing, []);
+    const httpService: any = {
+      get: jest
+        .fn()
+        .mockResolvedValue({
+          status: 200,
+          data: { name: 'Big', description: null, tracks },
+        }),
+      post: jest.fn(),
+      put: jest.fn(),
+      delete: jest.fn(),
+    };
+    const configService: any = {
+      get: (key: string) =>
+        key === 'SONIC_WEB_URL' ? 'https://sonic.example/' : undefined,
+    };
+    const catalog: any = { findByYoutubeId: jest.fn() };
+    const service = new SharingService(
+      db,
+      httpService,
+      configService,
+      catalog,
+      new ArtistService(db),
+    );
+
+    const res = await service.saveSharedPlaylist('user-1', SHARE_ID);
+
+    expect(res.trackCount).toBe(490);
+    expect(catalog.findByYoutubeId).not.toHaveBeenCalled();
+
+    const songInserts = insertCalls.filter((c) => c.table === schema.songs);
+    expect(songInserts).toHaveLength(3); // 240 missing / 100 per chunk
+    for (const call of insertCalls) {
+      if (Array.isArray(call.values)) {
+        expect(call.values.length).toBeLessThanOrEqual(100);
+      }
+    }
+
+    const playlistSongInserts = insertCalls.filter(
+      (c) => c.table === schema.playlistSongs,
+    );
+    expect(playlistSongInserts.length).toBeGreaterThan(1);
+    const rows = playlistSongInserts.flatMap((c) => c.values);
+    expect(rows).toHaveLength(490);
+    expect(rows[0]).toEqual({
+      playlistId: 'pl-500',
+      songId: 'existing-0',
+      position: 0,
+    });
+    expect(rows[249]).toEqual({
+      playlistId: 'pl-500',
+      songId: 'existing-249',
+      position: 249,
+    });
+    rows.forEach((row: any, i: number) => expect(row.position).toBe(i));
+
+    // ~2 selects + 3 song chunks + 5 artist chunks + 5 link chunks +
+    // 1 playlist + 5 playlist_songs chunks = O(chunks), not O(490 tracks).
+    expect(stats().roundTrips).toBeLessThan(30);
   });
 });

@@ -11,7 +11,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { lastValueFrom } from 'rxjs';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
@@ -31,6 +31,9 @@ export const SHARING_SWEEP_INTERVAL_MS = 10 * 60_000;
 export const SHARE_ID_PATTERN = /^[A-Za-z0-9]{10}$/;
 
 const YOUTUBE_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+
+/** Missing-song insert chunk size for save-copy (one round trip per chunk). */
+const SAVE_INSERT_CHUNK_SIZE = 100;
 
 /**
  * Prefix of the deterministic placeholder r2_key stored on metadata-only
@@ -439,7 +442,11 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
 
   // ─── Revoke ──────────────────────────────────────────────────────────────
 
-  /** DELETE on sonic-web. True when done (2xx, 404, or 410). */
+  /**
+   * DELETE on sonic-web. True when done (2xx, 404, 410, or 403). A 403
+   * means sonic-web rejects the stored secret, so retrying can never
+   * succeed: drop the pending state, warn without printing the secret.
+   */
   private async revokeRemote(shareId: string, secret: string): Promise<boolean> {
     const res = await this.remote(
       'delete',
@@ -447,6 +454,12 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       undefined,
       secret,
     );
+    if (res.status === 403) {
+      this.logger.warn(
+        `Revoke for share ${shareId} returned 403; treating as done (stored secret rejected)`,
+      );
+      return true;
+    }
     return this.is2xx(res.status) || res.status === 404 || res.status === 410;
   }
 
@@ -607,8 +620,9 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Create a private copy of a shared playlist for `userId`. Existing songs
-   * are reused by youtubeId; missing songs get a metadata-only row with a
-   * deterministic placeholder r2_key (no download). Name collisions get a
+   * are reused by youtubeId (one batch select); missing songs get
+   * metadata-only rows with deterministic placeholder r2_keys (no
+   * download) via chunked batched inserts. Name collisions get a
    * " (2)", " (3)" suffix. The neon-http driver has no transactions, so
    * the playlist rows are batched and cleaned up on failure; catalog song
    * rows are global and intentionally kept.
@@ -621,12 +635,19 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       ? snapshot.description.slice(0, 255)
       : null;
 
-    const songIds: string[] = [];
+    // Pass 1: normalize and dedupe the snapshot tracks, preserving order.
+    interface WantedTrack {
+      youtubeId: string;
+      trackName: string;
+      artists: string[];
+      albumName: string | null;
+      image: string | null;
+      externalId: string | null;
+      duration: number;
+    }
+    const wanted: WantedTrack[] = [];
     const seenYoutubeIds = new Set<string>();
-    const thumbnailUrl: string[] = [];
-    const tracks = snapshot.tracks.slice(0, 500);
-
-    for (const track of tracks) {
+    for (const track of snapshot.tracks.slice(0, 500)) {
       const youtubeId = track?.youtubeId;
       if (typeof youtubeId !== 'string' || !YOUTUBE_ID_PATTERN.test(youtubeId)) {
         continue;
@@ -638,74 +659,127 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
         typeof track.trackName === 'string' ? track.trackName.trim() : '';
       if (!trackName) continue;
 
-      const artists = (Array.isArray(track.artists) ? track.artists : [])
-        .map((a: unknown) => (typeof a === 'string' ? a.trim() : ''))
-        .filter(Boolean)
-        .slice(0, 50);
+      wanted.push({
+        youtubeId,
+        trackName,
+        artists: (Array.isArray(track.artists) ? track.artists : [])
+          .map((a: unknown) => (typeof a === 'string' ? a.trim() : ''))
+          .filter(Boolean)
+          .slice(0, 50),
+        albumName:
+          typeof track.albumName === 'string' && track.albumName.trim()
+            ? track.albumName
+            : null,
+        image:
+          typeof track.image === 'string' && track.image ? track.image : null,
+        externalId:
+          typeof track.externalId === 'string' && track.externalId.trim()
+            ? track.externalId
+            : null,
+        duration: savedDuration(track.duration),
+      });
+    }
 
-      let songId: string | undefined;
-      const existing = await this.songCatalogService.findByYoutubeId(youtubeId);
-      if (existing) {
-        songId = existing.id;
-      } else {
-        const [inserted] = await this.db
-          .insert(schema.songs)
-          .values({
-            youtubeId,
-            r2Key: buildPlaceholderR2Key(youtubeId),
-            trackName,
-            normalizedTrackName: normalizeString(trackName),
-            albumName:
-              typeof track.albumName === 'string' && track.albumName.trim()
-                ? track.albumName
-                : null,
-            duration: savedDuration(track.duration),
-            image: typeof track.image === 'string' && track.image ? track.image : null,
-            externalId:
-              typeof track.externalId === 'string' && track.externalId.trim()
-                ? track.externalId
-                : null,
-            youtubeTitle: trackName,
-            matchSource: null,
-          })
-          .onConflictDoNothing({ target: schema.songs.youtubeId })
-          .returning({ id: schema.songs.id });
-
-        if (inserted) {
-          songId = inserted.id;
-          if (artists.length > 0) {
-            await this.artistService.linkArtistsToSong(songId, artists);
-          }
-        } else {
-          // Lost an insert race: the row now exists.
-          const raced = await this.songCatalogService.findByYoutubeId(youtubeId);
-          songId = raced?.id;
-        }
+    // Pass 2: one batch select of existing songs by youtubeId.
+    const idByYoutubeId = new Map<string, string>();
+    if (wanted.length > 0) {
+      const existing = await this.db
+        .select({ id: schema.songs.id, youtubeId: schema.songs.youtubeId })
+        .from(schema.songs)
+        .where(
+          inArray(
+            schema.songs.youtubeId,
+            wanted.map((w) => w.youtubeId),
+          ),
+        );
+      for (const row of existing) {
+        idByYoutubeId.set(row.youtubeId, row.id);
       }
+    }
 
+    // Pass 3: one batched insert per chunk for the missing songs.
+    // onConflictDoNothing keeps concurrent inserts race-safe; rows that
+    // lost the race are resolved by the re-select below.
+    const insertedSongIds = new Set<string>();
+    const missing = wanted.filter((w) => !idByYoutubeId.has(w.youtubeId));
+    for (let i = 0; i < missing.length; i += SAVE_INSERT_CHUNK_SIZE) {
+      const chunk = missing.slice(i, i + SAVE_INSERT_CHUNK_SIZE);
+      const inserted = await this.db
+        .insert(schema.songs)
+        .values(
+          chunk.map((w) => ({
+            youtubeId: w.youtubeId,
+            r2Key: buildPlaceholderR2Key(w.youtubeId),
+            trackName: w.trackName,
+            normalizedTrackName: normalizeString(w.trackName),
+            albumName: w.albumName,
+            duration: w.duration,
+            image: w.image,
+            externalId: w.externalId,
+            youtubeTitle: w.trackName,
+            matchSource: null,
+          })),
+        )
+        .onConflictDoNothing({ target: schema.songs.youtubeId })
+        .returning({ id: schema.songs.id, youtubeId: schema.songs.youtubeId });
+      for (const row of inserted) {
+        idByYoutubeId.set(row.youtubeId, row.id);
+        insertedSongIds.add(row.id);
+      }
+    }
+
+    // Pass 4: re-select ids for rows lost to concurrent inserts.
+    const unresolved = wanted
+      .filter((w) => !idByYoutubeId.has(w.youtubeId))
+      .map((w) => w.youtubeId);
+    if (unresolved.length > 0) {
+      const resolved = await this.db
+        .select({ id: schema.songs.id, youtubeId: schema.songs.youtubeId })
+        .from(schema.songs)
+        .where(inArray(schema.songs.youtubeId, unresolved));
+      for (const row of resolved) {
+        idByYoutubeId.set(row.youtubeId, row.id);
+      }
+    }
+
+    // Assemble in snapshot order; only songs inserted above get artist links.
+    const songIds: string[] = [];
+    const thumbnailUrl: string[] = [];
+    const artistEntries: Array<{ songId: string; names: string[] }> = [];
+    for (const w of wanted) {
+      const songId = idByYoutubeId.get(w.youtubeId);
       if (!songId || songIds.includes(songId)) continue;
       songIds.push(songId);
+      if (insertedSongIds.has(songId) && w.artists.length > 0) {
+        artistEntries.push({ songId, names: w.artists });
+      }
       if (
-        typeof track.image === 'string' &&
-        track.image &&
-        !thumbnailUrl.includes(track.image) &&
+        w.image &&
+        !thumbnailUrl.includes(w.image) &&
         thumbnailUrl.length < 4
       ) {
-        thumbnailUrl.push(track.image);
+        thumbnailUrl.push(w.image);
       }
+    }
+
+    if (artistEntries.length > 0) {
+      await this.artistService.linkArtistsToSongs(artistEntries);
     }
 
     const name = await this.createSavedPlaylistRow(userId, baseName, description, thumbnailUrl);
 
     if (songIds.length > 0) {
       try {
-        await this.db.insert(schema.playlistSongs).values(
-          songIds.map((songId, position) => ({
-            playlistId: name.id,
-            songId,
-            position,
-          })),
-        );
+        const linkRows = songIds.map((songId, position) => ({
+          playlistId: name.id,
+          songId,
+          position,
+        }));
+        for (let i = 0; i < linkRows.length; i += SAVE_INSERT_CHUNK_SIZE) {
+          await this.db
+            .insert(schema.playlistSongs)
+            .values(linkRows.slice(i, i + SAVE_INSERT_CHUNK_SIZE));
+        }
       } catch (error) {
         // Batch cleanup: removing the playlist cascades to playlist_songs.
         try {
