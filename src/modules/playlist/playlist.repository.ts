@@ -19,7 +19,7 @@ export class PlaylistRepository {
                 eq(schema.playlist.id, playlistId),
                 eq(schema.playlist.userId, userId)
             ),
-            columns: { id: true, isSystem: true, thumbnailUrl: true },
+            columns: { id: true, isSystem: true, isPublic: true, thumbnailUrl: true },
         });
         return playlist;
     }

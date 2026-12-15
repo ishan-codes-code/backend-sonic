@@ -17,6 +17,9 @@ import { dirname, resolve } from 'path';
 import { config as loadDotenv } from 'dotenv';
 import { stripTrailingSlash } from './setup-requirements';
 
+/** Default base URL of the sonic-web playlist-sharing service. */
+export const SONIC_WEB_URL_DEFAULT = 'https://music-sonic.vercel.app';
+
 const DEFAULTS: Record<string, string | undefined> = {
   PORT: '3000',
   DATABASE_URL: undefined,
@@ -32,6 +35,7 @@ const DEFAULTS: Record<string, string | undefined> = {
   WORKER_SECRET: undefined,
   WORKER_STREAM_SECRET: undefined,
   WORKER_STREAM_URL: undefined,
+  SONIC_WEB_URL: SONIC_WEB_URL_DEFAULT,
   API_CORS_ORIGIN: undefined,
   WORKER_PORT: '3001',
   WORKER_CORS_ORIGIN: undefined,

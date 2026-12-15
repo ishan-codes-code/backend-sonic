@@ -45,6 +45,7 @@ function makePlaylist(songs: any[]) {
 function createService(opts: { storageMode?: string } = {}, overrides: any = {}) {
   const db = {
     query: { playlist: { findFirst: jest.fn() } },
+    update: jest.fn(),
     ...overrides.db,
   } as any;
   const playlistRepository = {} as any;
@@ -52,10 +53,14 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
     getOrCreatePlaybackToken: jest.fn().mockResolvedValue('token'),
     ...overrides.playbackSessionService,
   } as any;
-  const songJobsService = {
-    clearFailure: jest.fn(),
-    createProcessJob: jest.fn().mockResolvedValue({ youtubeId: 'x' }),
-    ...overrides.songJobsService,
+  const sharingService = {
+    publish: jest.fn().mockResolvedValue(undefined),
+    syncNow: jest.fn().mockResolvedValue(undefined),
+    revokePlaylistShare: jest.fn().mockResolvedValue(undefined),
+    handleDeletedShare: jest.fn().mockResolvedValue(undefined),
+    fetchPreview: jest.fn(),
+    saveSharedPlaylist: jest.fn(),
+    ...overrides.sharingService,
   } as any;
   const r2Service = {
     listAllKeys: jest.fn(),
@@ -71,16 +76,25 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
     db,
     playlistRepository,
     playbackSessionService,
-    songJobsService,
     r2Service,
     configService,
+    sharingService,
   );
-  return { service, db, songJobsService, r2Service };
+  return { service, db, sharingService, r2Service };
+}
+
+function makeUpdateChain(result: any[] = []) {
+  const chain: any = {};
+  const self = () => chain;
+  chain.set = jest.fn(self);
+  chain.where = jest.fn(self);
+  chain.returning = jest.fn().mockResolvedValue(result);
+  return chain;
 }
 
 describe('PlaylistService R2 listing', () => {
   it('uses one prefix listing (no HeadObject per track) and marks missing tracks', async () => {
-    const { service, db, songJobsService, r2Service } = createService({ storageMode: 'r2' });
+    const { service, db, sharingService, r2Service } = createService({ storageMode: 'r2' });
     db.query.playlist.findFirst.mockResolvedValue(
       makePlaylist([
         makeDbSong('aaa', 'songs/aaa.m4a'),
@@ -100,16 +114,15 @@ describe('PlaylistService R2 listing', () => {
     // Existing track keeps its stream URL and has no jobId.
     expect(res.tracks[0].streamUrl).not.toBe('');
     expect(res.tracks[0].jobId).toBeUndefined();
-    // Missing track matches the retry shape: empty URL, jobId, download started.
+    // Missing track: empty URL + jobId, but NO download is started on load.
     expect(res.tracks[1].streamUrl).toBe('');
     expect(res.tracks[1].jobId).toBe('bbb');
-    expect(songJobsService.clearFailure).toHaveBeenCalledWith('bbb');
-    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
-    expect(songJobsService.createProcessJob.mock.calls[0][0].youtubeId).toBe('bbb');
+    expect(sharingService.publish).not.toHaveBeenCalled();
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
   });
 
   it('returns a clear error and starts no downloads when listing fails', async () => {
-    const { service, db, songJobsService, r2Service } = createService({ storageMode: 'r2' });
+    const { service, db, sharingService, r2Service } = createService({ storageMode: 'r2' });
     db.query.playlist.findFirst.mockResolvedValue(
       makePlaylist([makeDbSong('aaa', 'songs/aaa.m4a')]),
     );
@@ -121,12 +134,12 @@ describe('PlaylistService R2 listing', () => {
 
     expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
     expect(String(err.message)).not.toMatch(/R2 list 500/);
-    expect(songJobsService.clearFailure).not.toHaveBeenCalled();
-    expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
+    expect(sharingService.publish).not.toHaveBeenCalled();
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
   });
 
   it('an empty playlist makes no storage calls', async () => {
-    const { service, db, songJobsService, r2Service } = createService({ storageMode: 'r2' });
+    const { service, db, sharingService, r2Service } = createService({ storageMode: 'r2' });
     db.query.playlist.findFirst.mockResolvedValue(makePlaylist([]));
 
     const res = await service.getPlaylistWithSongs('user-1', 'playlist-1', 'dev-1');
@@ -134,7 +147,7 @@ describe('PlaylistService R2 listing', () => {
     expect(res.tracks).toEqual([]);
     expect(r2Service.listAllKeys).not.toHaveBeenCalled();
     expect(r2Service.fileExists).not.toHaveBeenCalled();
-    expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
+    expect(sharingService.publish).not.toHaveBeenCalled();
   });
 });
 
@@ -144,7 +157,7 @@ describe('PlaylistService local mode', () => {
   });
 
   it('checks disk per track and marks missing tracks without R2 calls', async () => {
-    const { service, db, songJobsService, r2Service } = createService({ storageMode: 'local' });
+    const { service, db, sharingService, r2Service } = createService({ storageMode: 'local' });
     db.query.playlist.findFirst.mockResolvedValue(
       makePlaylist([
         makeDbSong('aaa', 'songs/aaa.m4a'),
@@ -172,12 +185,12 @@ describe('PlaylistService local mode', () => {
     expect(res.tracks[0].jobId).toBeUndefined();
     expect(res.tracks[1].streamUrl).toBe('');
     expect(res.tracks[1].jobId).toBe('bbb');
-    expect(songJobsService.clearFailure).toHaveBeenCalledWith('bbb');
-    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+    expect(sharingService.publish).not.toHaveBeenCalled();
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
   });
 
   it('an empty playlist makes no storage calls', async () => {
-    const { service, db, songJobsService, r2Service } = createService({ storageMode: 'local' });
+    const { service, db, sharingService, r2Service } = createService({ storageMode: 'local' });
     db.query.playlist.findFirst.mockResolvedValue(makePlaylist([]));
 
     const res = await service.getPlaylistWithSongs(
@@ -190,6 +203,78 @@ describe('PlaylistService local mode', () => {
     expect(res.tracks).toEqual([]);
     expect(localSongFileExists).not.toHaveBeenCalled();
     expect(r2Service.listAllKeys).not.toHaveBeenCalled();
-    expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
+    expect(sharingService.publish).not.toHaveBeenCalled();
+  });
+});
+
+describe('PlaylistService sharing toggle', () => {
+  const existingPrivate = {
+    id: 'playlist-1',
+    name: 'P',
+    description: null,
+    isPublic: false,
+    isSystem: false,
+    shareId: null,
+    shareSecret: null,
+    sharePending: false,
+  };
+
+  it('PATCH isPublic=true publishes and never returns the secret', async () => {
+    const { service, db, sharingService } = createService();
+    const refreshed = {
+      ...existingPrivate,
+      isPublic: true,
+      shareId: 'AbC123xYz9',
+      shareSecret: 's3cr3t-value',
+    };
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(existingPrivate)
+      .mockResolvedValueOnce(refreshed);
+    db.update.mockReturnValue(
+      makeUpdateChain([{ ...existingPrivate, name: 'Renamed' }]),
+    );
+
+    const res: any = await service.updatePlaylist('user-1', 'playlist-1', {
+      name: 'Renamed',
+      isPublic: true,
+    });
+
+    expect(sharingService.publish).toHaveBeenCalledWith('playlist-1');
+    expect(res.isPublic).toBe(true);
+    expect(res.shareId).toBe('AbC123xYz9');
+    expect(res.shareSecret).toBeUndefined();
+  });
+
+  it('PATCH isPublic=true propagates a publish failure and sets no public flag', async () => {
+    const { service, db, sharingService } = createService();
+    db.query.playlist.findFirst.mockResolvedValueOnce(existingPrivate);
+    const updateChain = makeUpdateChain([existingPrivate]);
+    db.update.mockReturnValue(updateChain);
+    sharingService.publish.mockRejectedValueOnce(
+      new Error('SHARING_UNAVAILABLE'),
+    );
+
+    await expect(
+      service.updatePlaylist('user-1', 'playlist-1', { isPublic: true }),
+    ).rejects.toThrow('SHARING_UNAVAILABLE');
+    // The only DB write was the (empty) field update; isPublic was never set.
+    expect(updateChain.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ isPublic: true }),
+    );
+    expect(sharingService.publish).toHaveBeenCalledWith('playlist-1');
+  });
+
+  it('PATCH isPublic=true on a system playlist is blocked', async () => {
+    const { service, db, sharingService } = createService();
+    db.query.playlist.findFirst.mockResolvedValueOnce({
+      ...existingPrivate,
+      isSystem: true,
+      name: 'Favorites',
+    });
+
+    await expect(
+      service.updatePlaylist('user-1', 'playlist-1', { isPublic: true }),
+    ).rejects.toThrow(/cannot be shared/);
+    expect(sharingService.publish).not.toHaveBeenCalled();
   });
 });

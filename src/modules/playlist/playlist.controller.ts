@@ -57,6 +57,24 @@ export class PlaylistController {
     return await this.playlistService.getUserPlaylists(data.id);
   }
 
+  // Shared-link routes must stay above ':id' so Express matches them first.
+  @Get('shared/:shareId/preview')
+  @UseGuards(JwtAuthGuard)
+  async previewSharedPlaylist(
+    @Param('shareId') shareId: string,
+  ) {
+    return await this.playlistService.previewSharedPlaylist(shareId);
+  }
+
+  @Post('shared/:shareId/save')
+  @UseGuards(JwtAuthGuard)
+  async saveSharedPlaylist(
+    @GetCurrentUser() data,
+    @Param('shareId') shareId: string,
+  ) {
+    return await this.playlistService.saveSharedPlaylist(data.id, shareId);
+  }
+
   @Get(':id')
   @UseGuards(JwtAuthGuard)
   async getPlaylistById(@GetCurrentUser() data, @Param('id') id: string) {
