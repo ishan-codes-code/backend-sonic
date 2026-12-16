@@ -96,6 +96,64 @@ describe('SongsService.play storage check', () => {
     expect(songJobsService.createProcessJob).not.toHaveBeenCalled();
   });
 
+  it('songId path starts a download for a metadata-only placeholder song (local mode)', async () => {
+    const { stream } = localStreamService();
+    const actual = jest.requireActual(
+      '../../infrastructure/storage/local-storage',
+    ) as any;
+    (localSongFileExists as jest.Mock).mockImplementation((key: string) =>
+      actual.localSongFileExists(key),
+    );
+    const { service, songCatalogService, songJobsService } = createService({
+      songStreamService: stream,
+    });
+    songCatalogService.findById.mockResolvedValue(
+      makeSong({ r2Key: 'pending/yt123.pending' }),
+    );
+
+    const res = await service.play({ songId: 'song-id-1' } as any);
+
+    expect(res).toEqual({ type: 'job', jobId: 'yt123' });
+    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+    expect(songJobsService.createProcessJob.mock.calls[0][0]).toMatchObject({
+      youtubeId: 'yt123',
+      trackName: 'Track',
+      artistName: 'Artist',
+    });
+  });
+
+  it('songId path starts a download for a metadata-only placeholder song (r2 mode)', async () => {
+    const r2Service = {
+      fileExists: jest
+        .fn()
+        .mockImplementation(async (key: string) => key.startsWith('songs/')),
+      getSignedUrl: jest.fn(),
+    } as any;
+    const stream = new SongStreamService(
+      {} as any,
+      r2Service,
+      { get: () => 'r2' } as any,
+    );
+    streamServices.push(stream);
+    const { service, songCatalogService, songJobsService } = createService({
+      songStreamService: stream,
+    });
+    songCatalogService.findById.mockResolvedValue(
+      makeSong({ r2Key: 'pending/yt123.pending' }),
+    );
+
+    const res = await service.play({ songId: 'song-id-1' } as any);
+
+    expect(r2Service.fileExists).toHaveBeenCalledWith('pending/yt123.pending');
+    expect(res).toEqual({ type: 'job', jobId: 'yt123' });
+    expect(songJobsService.createProcessJob).toHaveBeenCalledTimes(1);
+    expect(songJobsService.createProcessJob.mock.calls[0][0]).toMatchObject({
+      youtubeId: 'yt123',
+      trackName: 'Track',
+      artistName: 'Artist',
+    });
+  });
+
   it('songId path starts a job when the storage file is missing', async () => {
     const { service, songCatalogService, songStreamService, songJobsService } = createService();
     songCatalogService.findById.mockResolvedValue(makeSong());

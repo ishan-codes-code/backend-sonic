@@ -22,13 +22,9 @@ import { PlaylistRepository } from './playlist.repository';
 import { getTableColumns } from 'drizzle-orm';
 import { toSongDto } from '../song/dto/play-response.dto';
 import { PlaybackSessionService } from '../playback-session/playback-session.service';
-import {
-  ProcessJobData,
-  SongJobsService,
-} from '../song/song-jobs.service';
 import { R2Service } from '../../infrastructure/r2/r2.service';
 import { localSongFileExists } from '../../infrastructure/storage/local-storage';
-import { normalizeString } from '../../shared/utils/string.utils';
+import { SharingService } from './sharing.service';
 
 const MAX_PLAYLIST_CACHE_SIZE = 1000; // Strictly bound cache to 1000 active playlists in memory
 
@@ -42,10 +38,19 @@ export class PlaylistService {
     private readonly db: NeonHttpDatabase<typeof schema>,
     private readonly playlistRepository: PlaylistRepository,
     private readonly playbackSessionService: PlaybackSessionService,
-    private readonly songJobsService: SongJobsService,
     private readonly r2Service: R2Service,
     private readonly configService: ConfigService,
+    private readonly sharingService: SharingService,
   ) {}
+
+  /** The share secret must never reach an API response. */
+  private stripShareSecret<T extends Record<string, any>>(row: T): T {
+    if (row && typeof row === 'object' && 'shareSecret' in row) {
+      const { shareSecret: _shareSecret, ...rest } = row;
+      return rest as T;
+    }
+    return row;
+  }
 
   private isLocalMode(): boolean {
     return this.configService.get<string>('STORAGE_MODE') === 'local';
@@ -59,22 +64,27 @@ export class PlaylistService {
     }
 
     try {
+      // Always created private; dto.isPublic is ignored here. Publishing
+      // happens only via PATCH isPublic once the playlist has songs.
       const [newPlaylist] = (await this.db
         .insert(schema.playlist)
         .values({
           name: dto.name.trim(),
           description: dto.description?.trim() || null,
           userId,
-          isPublic: dto.isPublic ?? false,
+          isPublic: false,
           isSystem: false, // important → user created playlist
         })
         .returning()) as any;
 
       return {
         message: 'Playlist created successfully',
-        data: newPlaylist,
+        data: this.stripShareSecret(newPlaylist),
       };
     } catch (error: any) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
       // 🔥 Handle unique constraint (very important)
       const code = error?.code || error?.cause?.code;
       if (code === '23505') {
@@ -96,6 +106,7 @@ export class PlaylistService {
           description: schema.playlist.description,
           isPublic: schema.playlist.isPublic,
           isSystem: schema.playlist.isSystem,
+          shareId: schema.playlist.shareId,
           createdAt: schema.playlist.createdAt,
           thumbnailUrl: schema.playlist.thumbnailUrl,
           songCount: sql<number>`count(${schema.playlistSongs.id})`,
@@ -125,6 +136,7 @@ export class PlaylistService {
           description: schema.playlist.description,
           isPublic: schema.playlist.isPublic,
           isSystem: schema.playlist.isSystem,
+          shareId: schema.playlist.shareId,
           createdAt: schema.playlist.createdAt,
           updatedAt: schema.playlist.updatedAt,
           thumbnailUrl: schema.playlist.thumbnailUrl,
@@ -230,6 +242,7 @@ export class PlaylistService {
           description: playlist.description,
           isPublic: playlist.isPublic,
           isSystem: playlist.isSystem,
+          shareId: playlist.shareId,
           thumbnailUrl: playlist.thumbnailUrl,
           createdAt: playlist.createdAt,
           updatedAt: playlist.updatedAt,
@@ -297,9 +310,10 @@ export class PlaylistService {
    * Build per-request track DTOs. Local mode checks the ~/songs file per
    * track (no R2 calls); R2 mode uses one complete paginated prefix listing
    * for the whole playlist (no HeadObject per track). A track whose file is
-   * missing starts a new download and is returned with an empty streamUrl
-   * plus the jobId to poll. If the R2 listing fails, no downloads are
-   * started and a 503 is thrown. An empty playlist makes no storage calls.
+   * missing is returned with an empty streamUrl plus its jobId; NO download
+   * is started here. The app resolves such tracks on demand through
+   * POST /song/play (see PR_DESCRIPTION.md). If the R2 listing fails, a 503
+   * is thrown. An empty playlist makes no storage calls.
    */
   private async buildTracks(
     entries: Array<{ song: any; position: number }>,
@@ -333,24 +347,6 @@ export class PlaylistService {
         ? !!r2Key && localSongFileExists(r2Key)
         : !!r2Key && existingKeys.has(r2Key);
       if (!exists) {
-        this.logger.log(
-          `Storage file missing for youtubeId=${entry.song?.youtubeId}; starting a new download.`,
-        );
-        // A playlist load always retries: clear any old failure first.
-        if (entry.song?.youtubeId) {
-          this.songJobsService.clearFailure(entry.song.youtubeId);
-          try {
-            await this.songJobsService.createProcessJob(
-              this.rebuildJobData(entry.song),
-            );
-          } catch (error) {
-            this.logger.warn(
-              `Re-download trigger failed for youtubeId=${entry.song.youtubeId}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          }
-        }
         tracks.push({
           ...toSongDto(entry.song, apiBaseUrl),
           streamUrl: '',
@@ -365,22 +361,6 @@ export class PlaylistService {
       }
     }
     return tracks;
-  }
-
-  /** Rebuild worker job data from a stored song row for re-downloads. */
-  private rebuildJobData(song: any): ProcessJobData {
-    const artistName = (song.artists ?? []).map((a: any) => a.name).join(', ');
-    return {
-      youtubeId: song.youtubeId,
-      trackName: song.trackName,
-      artistName,
-      normalizedTrackName: song.normalizedTrackName,
-      normalizedArtistName: normalizeString(artistName),
-      youtubeTitle: song.youtubeTitle ?? song.trackName,
-      image: song.image ?? null,
-      externalId: song.externalId ?? undefined,
-      trackKey: song.trackKey ?? undefined,
-    };
   }
 
   async addSongToPlaylist(userId: string, dto: AddSongToPlaylistDto) {
@@ -432,6 +412,16 @@ export class PlaylistService {
       }
 
       this.playlistCache.delete(playlistId);
+
+      if (playlist.isPublic) {
+        await this.db
+          .update(schema.playlist)
+          .set({ sharePending: true })
+          .where(eq(schema.playlist.id, playlistId));
+        void this.sharingService
+          .syncNow(playlistId)
+          .finally(() => this.playlistCache.delete(playlistId));
+      }
 
       return {
         message: 'Song added to playlist',
@@ -516,6 +506,16 @@ export class PlaylistService {
 
       this.playlistCache.delete(playlistId);
 
+      if (playlist.isPublic) {
+        await this.db
+          .update(schema.playlist)
+          .set({ sharePending: true })
+          .where(eq(schema.playlist.id, playlistId));
+        void this.sharingService
+          .syncNow(playlistId)
+          .finally(() => this.playlistCache.delete(playlistId));
+      }
+
       return {
         message: 'Song removed from playlist',
       };
@@ -541,6 +541,25 @@ export class PlaylistService {
         throw new BadRequestException('System playlists cannot be deleted');
       }
 
+      // Durable revoke first: once the row (and its secret) is gone, a
+      // failed remote DELETE could never be retried. If this insert
+      // fails, abort the delete instead of losing the secret.
+      const shareId = (playlist as any).shareId;
+      const shareSecret = (playlist as any).shareSecret;
+      if (shareId && shareSecret) {
+        try {
+          await this.db
+            .insert(schema.shareRevocations)
+            .values({ shareId, shareSecret })
+            .onConflictDoNothing();
+        } catch (error: any) {
+          this.logger.error(
+            `Failed to persist pending revoke before playlist delete (${error?.code ?? error?.cause?.code ?? error?.constructor?.name ?? 'Error'})`,
+          );
+          throw new InternalServerErrorException('Failed to delete playlist');
+        }
+      }
+
       const result = (await this.playlistRepository.deletePlaylist(
         userId,
         playlistId,
@@ -552,14 +571,25 @@ export class PlaylistService {
 
       this.playlistCache.delete(playlistId);
 
+      const deletedShareId = (result[0] as any)?.shareId;
+      const deletedShareSecret = (result[0] as any)?.shareSecret;
+      if (deletedShareId && deletedShareSecret) {
+        void this.sharingService.handleDeletedShare(
+          deletedShareId,
+          deletedShareSecret,
+        );
+      }
+
       return {
         message: 'Playlist deleted successfully',
       };
-    } catch (error) {
-      if (error instanceof NotFoundException) {
+    } catch (error: any) {
+      if (error instanceof HttpException) {
         throw error;
       }
-      console.log('error:', error);
+      this.logger.error(
+        `Failed to delete playlist (${error?.code ?? error?.cause?.code ?? error?.constructor?.name ?? 'Error'})`,
+      );
       throw new InternalServerErrorException('Failed to delete playlist');
     }
   }
@@ -666,32 +696,63 @@ export class PlaylistService {
     playListId: string,
     dto: UpdatePlaylistDto,
   ) {
-    let updatedPlaylist;
+    const existing = await this.db.query.playlist.findFirst({
+      where: and(
+        eq(schema.playlist.id, playListId),
+        eq(schema.playlist.userId, userId),
+      ),
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Playlist not found');
+    }
+
+    if (existing.isSystem && dto.isPublic === true) {
+      throw new BadRequestException(
+        'Favorites and system playlists cannot be shared.',
+      );
+    }
+
+    const wasPublic = existing.isPublic;
+    let updatedPlaylist: any = existing;
 
     try {
-      updatedPlaylist = await this.db
-        .update(schema.playlist)
-        .set({
-          ...(dto.name !== undefined && {
-            name: dto.name,
-          }),
+      // Name/description (and an immediate unpublish) land in the DB first;
+      // isPublic=true is only set by a successful publish below. When the
+      // playlist is (or stays) public, sharePending=true is committed in
+      // this same update so the remote intent is durable before any HTTP.
+      const editingWhilePublic =
+        wasPublic &&
+        dto.isPublic !== false &&
+        (dto.name !== undefined || dto.description !== undefined);
+      const setFields: Record<string, any> = {
+        ...(dto.name !== undefined && { name: dto.name }),
+        ...(dto.description !== undefined && {
+          description: dto.description,
+        }),
+        ...(dto.isPublic === false &&
+          wasPublic && { isPublic: false, sharePending: true }),
+        ...(editingWhilePublic && { sharePending: true }),
+      };
 
-          ...(dto.description !== undefined && {
-            description: dto.description,
-          }),
+      if (Object.keys(setFields).length > 0) {
+        const updated = await this.db
+          .update(schema.playlist)
+          .set(setFields)
+          .where(
+            and(
+              eq(schema.playlist.id, playListId),
+              eq(schema.playlist.userId, userId),
+              eq(schema.playlist.isSystem, false),
+            ),
+          )
+          .returning();
 
-          ...(dto.isPublic !== undefined && {
-            isPublic: dto.isPublic,
-          }),
-        })
-        .where(
-          and(
-            eq(schema.playlist.id, playListId),
-            eq(schema.playlist.userId, userId),
-            eq(schema.playlist.isSystem, false),
-          ),
-        )
-        .returning();
+        if (updated.length === 0) {
+          throw new NotFoundException('Playlist not found');
+        }
+        updatedPlaylist = updated[0];
+      }
     } catch (error: any) {
       if (error instanceof HttpException) {
         throw error;
@@ -714,12 +775,54 @@ export class PlaylistService {
       }
     }
 
-    if (updatedPlaylist.length === 0) {
-      throw new NotFoundException('Playlist not found');
-    }
-
     this.playlistCache.delete(playListId);
 
-    return updatedPlaylist[0];
+    // false → true: the user waits on sonic-web; on failure the playlist
+    // stays private (name/description edits above remain saved). The cache
+    // is dropped again after publish settles so a load that raced the
+    // publish cannot keep serving the pre-publish snapshot.
+    if (dto.isPublic === true && !wasPublic) {
+      try {
+        await this.sharingService.publish(playListId);
+      } finally {
+        this.playlistCache.delete(playListId);
+      }
+      const refreshed = await this.db.query.playlist.findFirst({
+        where: eq(schema.playlist.id, playListId),
+      });
+      return this.stripShareSecret(refreshed ?? updatedPlaylist);
+    }
+
+    // true → false: revoke without making the request wait on sonic-web.
+    if (dto.isPublic === false && wasPublic) {
+      void this.sharingService
+        .revokePlaylistShare(playListId)
+        .finally(() => this.playlistCache.delete(playListId));
+      return this.stripShareSecret(updatedPlaylist);
+    }
+
+    // Edit while public: push the new snapshot asynchronously.
+    if (
+      wasPublic &&
+      (dto.name !== undefined ||
+        dto.description !== undefined ||
+        dto.isPublic === true)
+    ) {
+      void this.sharingService
+        .syncNow(playListId)
+        .finally(() => this.playlistCache.delete(playListId));
+    }
+
+    return this.stripShareSecret(updatedPlaylist);
+  }
+
+  /** Preview a shared playlist fetched from sonic-web. */
+  async previewSharedPlaylist(shareId: string) {
+    return this.sharingService.fetchPreview(shareId);
+  }
+
+  /** Save a private copy of a shared playlist for the caller. */
+  async saveSharedPlaylist(userId: string, shareId: string) {
+    return this.sharingService.saveSharedPlaylist(userId, shareId);
   }
 }

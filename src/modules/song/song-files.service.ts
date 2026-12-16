@@ -288,6 +288,11 @@ export class SongFilesService implements OnModuleInit {
    * Idempotent: an already-missing object is success, like R2 deletes.
    */
   async deleteAudio(r2Key: string): Promise<void> {
+    // Metadata-only rows (playlist save-copy) have no stored file; their
+    // deterministic placeholder key is a no-op in both storage modes.
+    if (r2Key.startsWith('pending/')) {
+      return;
+    }
     if (this.configService.get<string>('STORAGE_MODE') === 'local') {
       const youtubeId = parseLocalR2Key(r2Key);
       if (!youtubeId) {

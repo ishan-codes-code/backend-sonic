@@ -55,6 +55,8 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
   - Key fields: `status` (`synced` | `plain` | `instrumental` | `none`), `syncedLines` (jsonb `[{ t, text }]` in milliseconds), `plain`, `matchKey` (sha256 of `[title, artist, album, duration]` at fetch time; a mismatch refetches), `source`, `lrclibId`, `fetchedAt`, `expiresAt` (7-day TTL, set only for `none`).
 - **`playlist`**: User-owned song collections.
   - Supports `isSystem` (for Favorites, etc.), `isPublic`, and `thumbnailUrl` (string array of covers).
+  - Sharing: `isPublic` now means "published to sonic-web". `shareId` (nullable, unique) is the sonic-web id used to build share links; `shareSecret` (nullable) is the sonic-web bearer secret and never appears in any API response or log; `sharePending` (default false) marks a sync/revoke still owed to sonic-web.
+- **`share_revocations`**: Durable pending revokes (`shareId` PK, `shareSecret`, `createdAt`) for published playlists deleted locally before their sonic-web DELETE completed.
 - **`playlist_songs`**: Junction table with a mandatory `position` field for sequencing.
 
 ## Source Structure
@@ -62,7 +64,7 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 - `src/apps/`: Entry points for API and Worker.
 - `src/modules/auth/`: JWT-based auth and automatic "Favorites" initialization.
 - `src/modules/songs/`: Granular song management (catalog, file handling, streaming, YouTube resolution, and the LRCLIB lyrics cache: parser, client, matcher, service, controller).
-- `src/modules/playlist/`: CRUD operations with dynamic thumbnailing (mosaic of first 4 unique covers).
+- `src/modules/playlist/`: CRUD operations with dynamic thumbnailing (mosaic of first 4 unique covers), plus `SharingService` for sonic-web publish/sync/revoke and shared-link preview/save-copy.
 - `src/modules/search/`: YouTube Music song search with a 5-minute cache.
 - `src/modules/recommendation/`: Radio recommendations (YouTube Music up-next) with caching.
 - `src/services/`: YouTube Music client used by radio recommendations.
@@ -124,6 +126,11 @@ Download reliability notes:
 - **Sequencing**:
   - **Adding**: Appends with `max(position) + 1`.
   - **Removing**: Automatic decrementing of `position` for all subsequent songs in the playlist to prevent sequence gaps.
+- **Playlist loads never start downloads**: `GET /playlist/:id/songs` returns a missing track with `streamUrl: ''` and its `jobId` (the `youtubeId`) and starts nothing. The app resolves such a track on demand (for the next ~3 songs) through the existing playback path — no new endpoint exists for this:
+  1. `POST /song/play` with `{ "songId": "<track id>" }` (metadata fields must be absent on this path), or with `{ trackName, artistName, youtubeId }` where `artistName` is the track artists joined with `", "`. The stored row is found and, because its file is missing, the normal re-download job is created from the stored metadata.
+  2. On `{ type: "job", jobId }`, poll `GET /song/job/:jobId` as today until `completed`, then stream the returned song.
+- **Playlist sharing (sonic-web)**: This server is the source of truth; sonic-web (`SONIC_WEB_URL`, default `https://music-sonic.vercel.app`) holds a published snapshot. `SharingService` (`src/modules/playlist/sharing.service.ts`, 8 s timeouts, secret never logged) publishes on `isPublic` false→true via `POST /api/playlists` (or `PUT` to revive a previously revoked share id), syncs edits while public asynchronously via `PUT` (a PUT 404 falls through to a fresh POST), and revokes via `DELETE` on unpublish or delete (404/410/403 count as done; 403 means the stored secret was rejected, so pending state is dropped with a secret-free warning). Publish/sync/revoke for one playlist run through an in-process per-playlist queue and re-read the row when they run, so overlapping operations cannot race (a queued revoke skips if the playlist is public again; a queued sync skips if it is private again). Local commits record intent first — unpublish and public edits set `sharePending=true` in the same DB update, add/remove song on a public playlist writes it just before syncing — and it is cleared only when the matching remote operation succeeds while the playlist state still matches. If a just-created share's credentials cannot be persisted (DB error or 0 rows updated), the share is revoked immediately or queued in `share_revocations`. Deleting a shared playlist inserts its `share_revocations` row before the playlist row is deleted (aborting the delete if that fails) and removes it only after the remote DELETE succeeds. Failures set `sharePending`; an in-process sweep every 10 minutes retries pending PUTs/revokes and durable `share_revocations`. Publishing is the only user-waited call: sonic-web 503/unreachable returns `503 { message, code: "SHARING_UNAVAILABLE" }` and 429 returns `429 { code: "SHARING_RATE_LIMITED" }`, leaving the playlist private; 0 tracks is a `400`. Favorites/system playlists can never be published. `shareId` is returned by `GET /playlist/getAll`, `GET /playlist/:id`, and `GET /playlist/:id/songs`; `shareSecret` is never returned. `POST /playlist/create` always creates a private playlist (`isPublic` in the body is ignored); publish via `PATCH /playlist/:id { isPublic: true }` once songs exist.
+- **Save a copy from a link**: `GET /playlist/shared/:shareId/preview` proxies the sonic-web snapshot (404/410 → `404 { code: "SHARE_NOT_FOUND" }`, 503 → `SHARING_UNAVAILABLE`). `POST /playlist/shared/:shareId/save` creates a private copy: existing songs are reused by `youtubeId`; missing ones become metadata-only rows with a deterministic placeholder `r2Key` (`pending/<youtubeId>.pending`, overwritten by the worker's `updateR2Key` on download and treated as missing by every existence check), artists linked via `ArtistService`; name collisions gain ` (2)`, ` (3)` suffixes.
 
 ## API Surface
 
@@ -141,12 +148,15 @@ Download reliability notes:
 - `POST /song/:id/correct` (body `{ url }`, YouTube link or bare id): user correction — downloads the video and swaps it into the SAME song row (playlists/history intact; skips only the expected-duration comparison — downloadAudio's 30–600s absolute limits still apply). `200 { changed: false }` when the link matches the current video; `201 { changed: true, type: 'job', jobId }` when a replace job was queued (poll `GET /song/job/:jobId`); `400` for a non-YouTube link; `404` for an unknown song; `409 { message, existingSongId }` when another row uses that video (`409 { message }` when the video is already being downloaded by another job). The worker job carries `replaceSongId`; stream URLs are cached by `r2Key` so the swap invalidates them.
 
 ### Playlists
-- `POST /playlist/create`: Create new playlist.
-- `GET /playlist/getAll`: List user playlists with song counts.
-- `GET /playlist/:id/songs`: Get ordered songs from a playlist.
-- `POST /playlist/song/add`: Add song to a playlist (triggers thumbnail update).
-- `DELETE /playlist/:id/song/:songId`: Remove song (triggers thumbnail cleanup & re-indexing).
-- `DELETE /playlist/:id`: Delete whole playlist (system playlists protected).
+- `POST /playlist/create`: Create new playlist. Always created private — `isPublic` in the body is ignored; publish afterwards via `PATCH /playlist/:id` once it has songs.
+- `GET /playlist/getAll`: List user playlists with song counts (includes `shareId`).
+- `GET /playlist/:id/songs`: Get ordered songs from a playlist (includes `shareId`; missing files return `streamUrl: ''` + `jobId`, no download started).
+- `POST /playlist/song/add`: Add song to a playlist (triggers thumbnail update; syncs the sonic-web snapshot when public).
+- `DELETE /playlist/:id/song/:songId`: Remove song (triggers thumbnail cleanup & re-indexing; syncs when public).
+- `PATCH /playlist/:id`: Rename/description/`isPublic` toggle. `false→true` publishes synchronously (503 `SHARING_UNAVAILABLE` / 429 `SHARING_RATE_LIMITED` leave it private); `true→false` revokes asynchronously.
+- `DELETE /playlist/:id`: Delete whole playlist (system playlists protected; revokes the sonic-web share, durably queued on failure).
+- `GET /playlist/shared/:shareId/preview` (JWT): Preview a sonic-web snapshot `{ name, description, tracks, trackCount }`; `shareId` must match `^[A-Za-z0-9]{10}$`.
+- `POST /playlist/shared/:shareId/save` (JWT): Save a private copy of a shared playlist; returns `{ id, name, trackCount }`.
 
 ### Listening History
 

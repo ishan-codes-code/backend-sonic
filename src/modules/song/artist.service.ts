@@ -1,10 +1,13 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
 import * as schema from '../../infrastructure/database/schema';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { splitArtists } from '../../shared/utils/artist.utils';
+
+/** Chunk size for batched artist/link inserts (one round trip per chunk). */
+const LINK_CHUNK_SIZE = 100;
 
 @Injectable()
 export class ArtistService {
@@ -20,54 +23,108 @@ export class ArtistService {
    * This ensures the new relational structure stays in sync with incoming data.
    */
   async linkArtistsToSong(songId: string, names: string[]) {
-    for (const [index, name] of names.entries()) {
-      const norm = normalizeString(name) || name.trim().toLowerCase();
-      if (!norm) continue;
+    await this.linkArtistsToSongs([{ songId, names }]);
+  }
 
-      try {
-        // 1. Get or Create Artist
-        let artistId: string;
+  /**
+   * Batched form of linkArtistsToSong for many songs at once: unique
+   * artists are inserted in chunks (get-or-create by normalized name, then
+   * one re-select for conflicts), and song↔artist links are inserted in
+   * chunks. Semantics match the per-song path: the first display name for a
+   * normalized name wins, link position is the artist's index in the
+   * song's name list, duplicates link once, and failures are logged and
+   * skipped per chunk instead of failing the whole batch.
+   */
+  async linkArtistsToSongs(
+    entries: Array<{ songId: string; names: string[] }>,
+  ): Promise<void> {
+    const artistByNorm = new Map<string, { name: string; normalizedName: string }>();
+    const links: Array<{ songId: string; normalizedName: string; position: number }> = [];
 
-        const [newArtist] = await this.db
-          .insert(schema.artists)
-          .values({
-            name,
-            normalizedName: norm,
-          })
-          .onConflictDoNothing()
-          .returning({ id: schema.artists.id });
-
-        if (newArtist) {
-          artistId = newArtist.id;
-        } else {
-          const [existing] = await this.db
-            .select({ id: schema.artists.id })
-            .from(schema.artists)
-            .where(eq(schema.artists.normalizedName, norm))
-            .limit(1);
-          
-          if (!existing) {
-             this.logger.error(`Critical: Artist "${name}" (${norm}) not found after onConflictDoNothing`);
-             continue;
-          }
-          artistId = existing.id;
+    for (const { songId, names } of entries) {
+      const seenForSong = new Set<string>();
+      for (const [index, name] of names.entries()) {
+        const norm = normalizeString(name) || name.trim().toLowerCase();
+        if (!norm || seenForSong.has(norm)) continue;
+        seenForSong.add(norm);
+        if (!artistByNorm.has(norm)) {
+          artistByNorm.set(norm, { name, normalizedName: norm });
         }
+        links.push({ songId, normalizedName: norm, position: index });
+      }
+    }
 
-        // 2. Link to Song
+    if (artistByNorm.size === 0) return;
+
+    const idByNorm = new Map<string, string>();
+    const artistValues = [...artistByNorm.values()];
+
+    for (let i = 0; i < artistValues.length; i += LINK_CHUNK_SIZE) {
+      const chunk = artistValues.slice(i, i + LINK_CHUNK_SIZE);
+      try {
+        const inserted = await this.db
+          .insert(schema.artists)
+          .values(chunk)
+          .onConflictDoNothing()
+          .returning({
+            id: schema.artists.id,
+            normalizedName: schema.artists.normalizedName,
+          });
+        for (const row of inserted) {
+          idByNorm.set(row.normalizedName, row.id);
+        }
+      } catch (err) {
+        this.logger.error(
+          `Failed to insert batch of artists: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    const missingNorms = [...artistByNorm.keys()].filter(
+      (norm) => !idByNorm.has(norm),
+    );
+    if (missingNorms.length > 0) {
+      try {
+        const existing = await this.db
+          .select({
+            id: schema.artists.id,
+            normalizedName: schema.artists.normalizedName,
+          })
+          .from(schema.artists)
+          .where(inArray(schema.artists.normalizedName, missingNorms));
+        for (const row of existing) {
+          idByNorm.set(row.normalizedName, row.id);
+        }
+      } catch (err) {
+        this.logger.error(
+          `Failed to re-select artists: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    const linkValues = links
+      .filter((link) => idByNorm.has(link.normalizedName))
+      .map((link) => ({
+        songId: link.songId,
+        artistId: idByNorm.get(link.normalizedName) as string,
+        position: link.position,
+      }));
+
+    for (let i = 0; i < linkValues.length; i += LINK_CHUNK_SIZE) {
+      const chunk = linkValues.slice(i, i + LINK_CHUNK_SIZE);
+      try {
         await this.db
           .insert(schema.songArtists)
-          .values({
-            songId,
-            artistId,
-            position: index,
-          })
+          .values(chunk)
           .onConflictDoNothing();
-
       } catch (err) {
-        this.logger.error(`Failed to link artist "${name}" to song ${songId}: ${err.message}`);
+        this.logger.error(
+          `Failed to link batch of artists: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
   }
+
   /**
    * Fully synchronizes the artists for a song to match the provided list.
    * Only called if a mismatch is detected.

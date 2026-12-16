@@ -43,6 +43,17 @@ describe('R2Service.fileExists', () => {
     await expect(service.fileExists('songs/missing.m4a')).resolves.toBe(false);
   });
 
+  it('returns false for a pending/ placeholder key on not-found', async () => {
+    const send = jest
+      .fn()
+      .mockRejectedValue({ Code: 'NoSuchKey', $metadata: {} });
+    const service = createService(send);
+
+    await expect(
+      service.fileExists('pending/abcDEF12345.pending'),
+    ).resolves.toBe(false);
+  });
+
   it.each([
     ['auth error', { Code: 'AccessDenied', $metadata: { httpStatusCode: 403 } }],
     ['server error', { $metadata: { httpStatusCode: 500 } }],

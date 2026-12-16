@@ -92,6 +92,12 @@ export const playlist = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     isPublic: boolean('is_public').default(false).notNull(),
     isSystem: boolean('is_system').default(false).notNull(),
+    // Playlist sharing via sonic-web. isPublic now means "published to
+    // sonic-web". shareSecret is the sonic-web bearer secret; it must
+    // never appear in any API response or log line.
+    shareId: text('share_id').unique(),
+    shareSecret: text('share_secret'),
+    sharePending: boolean('share_pending').default(false).notNull(),
     thumbnailUrl: text('thumbnail_url').array(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at')
@@ -184,6 +190,17 @@ export const listeningEvents = pgTable(
     index('le_song_id_idx').on(table.songId),
   ],
 );
+
+// ─── Playlist sharing (durable revocations for deleted playlists) ──────────
+// When a published playlist is deleted locally, its row (and share secret)
+// is gone. If the sonic-web DELETE cannot complete, the pending revoke is
+// kept here so the background sweep can retry it.
+
+export const shareRevocations = pgTable('share_revocations', {
+  shareId: text('share_id').primaryKey(),
+  shareSecret: text('share_secret').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
 
 // ─── Lyrics (LRCLIB cache, one row per song) ────────────────────────────────
 

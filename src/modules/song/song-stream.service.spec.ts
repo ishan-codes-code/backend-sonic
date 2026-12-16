@@ -49,6 +49,33 @@ describe('SongStreamService.songFileExists', () => {
     expect(localSongFileExists).not.toHaveBeenCalled();
   });
 
+  it('local mode treats a pending/ placeholder key as missing (real disk check)', async () => {
+    const actual = jest.requireActual(
+      '../../infrastructure/storage/local-storage',
+    ) as any;
+    (localSongFileExists as jest.Mock).mockImplementation((key: string) =>
+      actual.localSongFileExists(key),
+    );
+    const { service, r2Service } = createService('local');
+
+    await expect(
+      service.songFileExists('pending/abcDEF12345.pending'),
+    ).resolves.toBe(false);
+    expect(r2Service.fileExists).not.toHaveBeenCalled();
+  });
+
+  it('r2 mode delegates the placeholder key to R2 (HeadObject miss = false)', async () => {
+    const { service, r2Service } = createService('r2');
+    r2Service.fileExists.mockResolvedValue(false);
+
+    await expect(
+      service.songFileExists('pending/abcDEF12345.pending'),
+    ).resolves.toBe(false);
+    expect(r2Service.fileExists).toHaveBeenCalledWith(
+      'pending/abcDEF12345.pending',
+    );
+  });
+
   it('r2 mode passes through not-found and errors untouched', async () => {
     const { service, r2Service } = createService(undefined);
     r2Service.fileExists.mockResolvedValueOnce(false);
