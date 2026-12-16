@@ -418,7 +418,9 @@ export class PlaylistService {
           .update(schema.playlist)
           .set({ sharePending: true })
           .where(eq(schema.playlist.id, playlistId));
-        this.sharingService.scheduleSync(playlistId);
+        this.sharingService.scheduleSync(playlistId, () =>
+          this.playlistCache.delete(playlistId),
+        );
       }
 
       return {
@@ -509,7 +511,9 @@ export class PlaylistService {
           .update(schema.playlist)
           .set({ sharePending: true })
           .where(eq(schema.playlist.id, playlistId));
-        this.sharingService.scheduleSync(playlistId);
+        this.sharingService.scheduleSync(playlistId, () =>
+          this.playlistCache.delete(playlistId),
+        );
       }
 
       return {
@@ -803,7 +807,9 @@ export class PlaylistService {
         dto.description !== undefined ||
         dto.isPublic === true)
     ) {
-      this.sharingService.scheduleSync(playListId);
+      this.sharingService.scheduleSync(playListId, () =>
+        this.playlistCache.delete(playListId),
+      );
     }
 
     return this.stripShareSecret(updatedPlaylist);

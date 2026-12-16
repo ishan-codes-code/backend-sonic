@@ -351,6 +351,81 @@ describe('SharingService sync / revoke', () => {
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
+  it('syncNow PUT success does not clear pending for a newer edit', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    const loadedAt = new Date('2026-01-01T00:00:00Z');
+    const editedAt = new Date('2026-01-01T00:01:00Z');
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(
+        loadedPlaylist({
+          isPublic: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+          updatedAt: loadedAt,
+        }),
+      )
+      .mockResolvedValue({ isPublic: true, updatedAt: editedAt });
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).not.toHaveBeenCalledWith({
+      sharePending: false,
+    });
+  });
+
+  it('syncNow PUT success clears pending when snapshot is still current', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    const loadedAt = new Date('2026-01-01T00:00:00Z');
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(
+        loadedPlaylist({
+          isPublic: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+          updatedAt: loadedAt,
+        }),
+      )
+      .mockResolvedValue({ isPublic: true, updatedAt: loadedAt });
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.syncNow('pl-1');
+
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('syncNow POST persist keeps pending for a newer edit', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    const loadedAt = new Date('2026-01-01T00:00:00Z');
+    const editedAt = new Date('2026-01-01T00:01:00Z');
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(
+        loadedPlaylist({
+          isPublic: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+          updatedAt: loadedAt,
+        }),
+      )
+      .mockResolvedValue({ updatedAt: editedAt });
+    httpService.put.mockResolvedValue({ status: 404, data: {} });
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: 'NewShare12', secret: 'new-secret' },
+    });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({
+      shareId: 'NewShare12',
+      shareSecret: 'new-secret',
+      sharePending: true,
+    });
+    expect(httpService.delete).not.toHaveBeenCalled();
+  });
+
   it('syncNow sets sharePending on failure', async () => {
     const { service, db, httpService, updateChain } = createService();
     db.query.playlist.findFirst.mockResolvedValue(
@@ -623,6 +698,25 @@ describe('SharingService debounced sync', () => {
 
     await jest.advanceTimersByTimeAsync(300_000);
     expect(httpService.put).not.toHaveBeenCalled();
+  });
+
+  it('runs onSettled when the debounced sync finishes, not on cancel', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    const settled = jest.fn();
+    service.scheduleSync('pl-1', settled);
+    expect(settled).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledTimes(1);
+
+    const cancelled = jest.fn();
+    service.scheduleSync('pl-1', cancelled);
+    service.cancelScheduledSync('pl-1');
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(cancelled).not.toHaveBeenCalled();
   });
 
   it('debounce 0 runs the sync immediately like before', async () => {

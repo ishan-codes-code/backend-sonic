@@ -317,8 +317,18 @@ describe('PlaylistService sharing toggle', () => {
 
     await service.updatePlaylist('user-1', 'playlist-1', { name: 'Renamed' });
 
-    expect(sharingService.scheduleSync).toHaveBeenCalledWith('playlist-1');
+    expect(sharingService.scheduleSync).toHaveBeenCalledWith(
+      'playlist-1',
+      expect.any(Function),
+    );
     expect(sharingService.syncNow).not.toHaveBeenCalled();
+    expect((service as any).playlistCache.has('playlist-1')).toBe(false);
+
+    // A read can repopulate the cache before the sync settles (e.g. a
+    // PUT 404 -> POST replaces the share id); settling must drop it.
+    (service as any).playlistCache.set('playlist-1', { stale: true });
+    const onSettled = sharingService.scheduleSync.mock.calls[0][1];
+    onSettled();
     expect((service as any).playlistCache.has('playlist-1')).toBe(false);
   });
 
@@ -640,8 +650,15 @@ describe('PlaylistService song edits schedule debounced sync', () => {
     });
 
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: true });
-    expect(sharingService.scheduleSync).toHaveBeenCalledWith('playlist-1');
+    expect(sharingService.scheduleSync).toHaveBeenCalledWith(
+      'playlist-1',
+      expect.any(Function),
+    );
     expect(sharingService.syncNow).not.toHaveBeenCalled();
+
+    (service as any).playlistCache.set('playlist-1', { stale: true });
+    sharingService.scheduleSync.mock.calls[0][1]();
+    expect((service as any).playlistCache.has('playlist-1')).toBe(false);
   });
 
   it('add song while private schedules nothing', async () => {
@@ -661,7 +678,14 @@ describe('PlaylistService song edits schedule debounced sync', () => {
 
     await service.removeSongFromPlaylist('user-1', 'playlist-1', 'song-1');
 
-    expect(sharingService.scheduleSync).toHaveBeenCalledWith('playlist-1');
+    expect(sharingService.scheduleSync).toHaveBeenCalledWith(
+      'playlist-1',
+      expect.any(Function),
+    );
     expect(sharingService.syncNow).not.toHaveBeenCalled();
+
+    (service as any).playlistCache.set('playlist-1', { stale: true });
+    sharingService.scheduleSync.mock.calls[0][1]();
+    expect((service as any).playlistCache.has('playlist-1')).toBe(false);
   });
 });
