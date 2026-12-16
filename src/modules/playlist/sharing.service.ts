@@ -414,12 +414,6 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
     if (!playlist) {
       throw new NotFoundException('Playlist not found');
     }
-    if (playlist.isSystem) {
-      throw new BadRequestException(
-        'Favorites and system playlists cannot be shared.',
-      );
-    }
-
     const body = buildSonicWebBody(playlist);
     if (body.tracks.length === 0) {
       throw new BadRequestException(
@@ -497,7 +491,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
   private async doSyncNow(playlistId: string): Promise<void> {
     try {
       const playlist: any = await this.loadPlaylist(playlistId);
-      if (!playlist || !playlist.isPublic || playlist.isSystem) return;
+      if (!playlist || !playlist.isPublic) return;
 
       const body = buildSonicWebBody(playlist);
 
@@ -678,10 +672,6 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
         .where(eq(schema.playlist.sharePending, true));
 
       for (const row of pending) {
-        if (row.isSystem) {
-          await this.setSharePending(row.id, false);
-          continue;
-        }
         if (row.isPublic) {
           await this.syncNow(row.id);
         } else if (row.shareId && row.shareSecret) {

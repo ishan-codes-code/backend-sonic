@@ -245,15 +245,37 @@ describe('SharingService.publish', () => {
     expect(httpService.put).not.toHaveBeenCalled();
   });
 
-  it('blocks Favorites/system playlists', async () => {
-    const { service, db, httpService } = createService();
+  it('publishes Favorites like any playlist', async () => {
+    const { service, db, httpService, updateChain } = createService();
     db.query.playlist.findFirst.mockResolvedValue(
       loadedPlaylist({ isSystem: true, name: 'Favorites' }),
+    );
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: SHARE_ID, secret: SHARE_SECRET },
+    });
+
+    await service.publish('pl-1');
+
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+      isPublic: true,
+      sharePending: false,
+    });
+  });
+
+  it('rejects publishing an empty Favorites with the existing 400', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({ isSystem: true, name: 'Favorites', songs: [] }),
     );
 
     const err: any = await service.publish('pl-1').catch((e) => e);
 
     expect(err.status).toBe(HttpStatus.BAD_REQUEST);
+    expect(String(err.message)).toMatch(/at least one song/i);
     expect(httpService.post).not.toHaveBeenCalled();
     expect(httpService.put).not.toHaveBeenCalled();
   });
@@ -340,6 +362,43 @@ describe('SharingService sync / revoke', () => {
     await service.syncNow('pl-1');
 
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: true });
+  });
+
+  it('syncNow syncs a public Favorites like any playlist', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        isPublic: true,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('revokePlaylistShare revokes a Favorites share like any playlist', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.delete.mockResolvedValue({ status: 204, data: {} });
+
+    await service.revokePlaylistShare('pl-1');
+
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
   it('syncNow falls through to a fresh POST when PUT returns 404', async () => {
@@ -473,6 +532,68 @@ describe('SharingService sweep', () => {
     await service.sweepNow();
 
     expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('syncs a pending system row like any other', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    queueSelects(db, [
+      [
+        {
+          id: 'pl-1',
+          isPublic: true,
+          isSystem: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+        },
+      ],
+      [],
+    ]);
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        isPublic: true,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.sweepNow();
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('revokes a pending private system row like any other', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    queueSelects(db, [
+      [
+        {
+          id: 'pl-1',
+          isPublic: false,
+          isSystem: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+        },
+      ],
+      [],
+    ]);
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        isPublic: false,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.delete.mockResolvedValue({ status: 204, data: {} });
+
+    await service.sweepNow();
+
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
@@ -725,6 +846,34 @@ describe('SharingService.saveSharedPlaylist', () => {
 
     expect(res.name).toBe('Favorites (2)');
     expect(playlistInsertChain.values.mock.calls[0][0].name).toBe('Favorites (2)');
+  });
+
+  it('walks past Favorites (2) when it is already taken', async () => {
+    const ctx = createService();
+    const { db, httpService } = ctx;
+    httpService.get.mockResolvedValue({
+      status: 200,
+      data: { name: 'Favorites', description: null, tracks: snapshotTracks },
+    });
+    queueSelects(db, [
+      [
+        { id: 'song-a', youtubeId: YT_A },
+        { id: 'song-b', youtubeId: YT_B },
+      ],
+      [{ name: 'Favorites' }, { name: 'Favorites (2)' }],
+    ]);
+    const playlistInsertChain = makeChain([
+      { id: 'pl-new', name: 'Favorites (3)' },
+    ]);
+    db.insert.mockImplementation((table: any) => {
+      if (table === schema.playlist) return playlistInsertChain;
+      if (table === schema.songs) return makeChain([{ id: 'song-x' }]);
+      return makeChain([]);
+    });
+    const res = await ctx.service.saveSharedPlaylist('user-1', SHARE_ID);
+
+    expect(res.name).toBe('Favorites (3)');
+    expect(playlistInsertChain.values.mock.calls[0][0].name).toBe('Favorites (3)');
   });
 });
 

@@ -707,10 +707,8 @@ export class PlaylistService {
       throw new NotFoundException('Playlist not found');
     }
 
-    if (existing.isSystem && dto.isPublic === true) {
-      throw new BadRequestException(
-        'Favorites and system playlists cannot be shared.',
-      );
+    if (existing.isSystem && dto.name !== undefined) {
+      throw new BadRequestException("Favorites can't be renamed");
     }
 
     const wasPublic = existing.isPublic;
@@ -743,7 +741,6 @@ export class PlaylistService {
             and(
               eq(schema.playlist.id, playListId),
               eq(schema.playlist.userId, userId),
-              eq(schema.playlist.isSystem, false),
             ),
           )
           .returning();

@@ -383,7 +383,56 @@ describe('PlaylistService sharing toggle', () => {
     expect(events).toEqual(['db-update', 'sync']);
   });
 
-  it('PATCH isPublic=true on a system playlist is blocked', async () => {
+  it('PATCH isPublic=true on Favorites publishes like any playlist', async () => {
+    const { service, db, sharingService } = createService();
+    const existingFavorites = {
+      ...existingPrivate,
+      isSystem: true,
+      name: 'Favorites',
+    };
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(existingFavorites)
+      .mockResolvedValueOnce({
+        ...existingFavorites,
+        isPublic: true,
+        shareId: 'AbC123xYz9',
+        shareSecret: 's3cr3t-value',
+      });
+    db.update.mockReturnValue(makeUpdateChain([existingFavorites]));
+
+    const res: any = await service.updatePlaylist('user-1', 'playlist-1', {
+      isPublic: true,
+    });
+
+    expect(sharingService.publish).toHaveBeenCalledWith('playlist-1');
+    expect(res.isPublic).toBe(true);
+    expect(res.shareSecret).toBeUndefined();
+  });
+
+  it('PATCH description on Favorites is allowed', async () => {
+    const { service, db, sharingService } = createService();
+    const existingFavorites = {
+      ...existingPrivate,
+      isSystem: true,
+      name: 'Favorites',
+    };
+    db.query.playlist.findFirst.mockResolvedValueOnce(existingFavorites);
+    const chain = makeUpdateChain([
+      { ...existingFavorites, description: 'new desc' },
+    ]);
+    db.update.mockReturnValue(chain);
+
+    const res: any = await service.updatePlaylist('user-1', 'playlist-1', {
+      description: 'new desc',
+    });
+
+    expect(chain.set).toHaveBeenCalledWith({ description: 'new desc' });
+    expect(res.description).toBe('new desc');
+    expect(res.shareSecret).toBeUndefined();
+    expect(sharingService.publish).not.toHaveBeenCalled();
+  });
+
+  it('PATCH name on Favorites is rejected with 400', async () => {
     const { service, db, sharingService } = createService();
     db.query.playlist.findFirst.mockResolvedValueOnce({
       ...existingPrivate,
@@ -391,10 +440,14 @@ describe('PlaylistService sharing toggle', () => {
       name: 'Favorites',
     });
 
-    await expect(
-      service.updatePlaylist('user-1', 'playlist-1', { isPublic: true }),
-    ).rejects.toThrow(/cannot be shared/);
+    const err: any = await service
+      .updatePlaylist('user-1', 'playlist-1', { name: 'Renamed' })
+      .catch((e) => e);
+
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toBe("Favorites can't be renamed");
     expect(sharingService.publish).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
   });
 });
 
@@ -493,6 +546,35 @@ describe('PlaylistService.deletePlaylist sharing', () => {
 
     expect(err.status).toBe(500);
     expect(deleteRow).not.toHaveBeenCalled();
+    expect(sharingService.handleDeletedShare).not.toHaveBeenCalled();
+  });
+
+  it('delete Favorites stays blocked', async () => {
+    const deleteRow = jest.fn(async () => [
+      { ...sharedPlaylist, isSystem: true },
+    ]);
+    const { service, db, sharingService } = createService(
+      {},
+      {
+        playlistRepository: {
+          findByIdAndUserId: jest.fn(async () => ({
+            ...sharedPlaylist,
+            isSystem: true,
+            name: 'Favorites',
+          })),
+          deletePlaylist: deleteRow,
+        },
+      },
+    );
+
+    const err: any = await service
+      .deletePlaylist('user-1', 'playlist-1')
+      .catch((e) => e);
+
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toMatch(/cannot be deleted/);
+    expect(deleteRow).not.toHaveBeenCalled();
+    expect(db.insert).not.toHaveBeenCalled();
     expect(sharingService.handleDeletedShare).not.toHaveBeenCalled();
   });
 });
