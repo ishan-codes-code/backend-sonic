@@ -21,10 +21,11 @@ import { stripTrailingSlash } from './setup-requirements';
 export const SONIC_WEB_URL_DEFAULT = 'https://music-sonic.vercel.app';
 
 /**
- * Default trailing debounce for public-playlist syncs, in ms. `0` disables
- * the debounce so a scheduled sync runs immediately.
+ * Default trailing debounce for public-playlist syncs, in ms (5 minutes, so
+ * a shared link lags at most ~5 minutes behind). `0` disables the debounce
+ * so a scheduled sync runs immediately.
  */
-export const SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT = '60000';
+export const SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT = '300000';
 
 const DEFAULTS: Record<string, string | undefined> = {
   PORT: '3000',

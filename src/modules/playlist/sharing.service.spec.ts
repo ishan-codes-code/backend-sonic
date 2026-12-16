@@ -540,7 +540,7 @@ describe('SharingService debounced sync', () => {
     expect(httpService.put).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(1);
 
-    await jest.advanceTimersByTimeAsync(60_000);
+    await jest.advanceTimersByTimeAsync(300_000);
 
     expect(httpService.put).toHaveBeenCalledTimes(1);
     expect(httpService.put.mock.calls[0][1].name).toBe('Edit three');
@@ -552,11 +552,11 @@ describe('SharingService debounced sync', () => {
     httpService.put.mockResolvedValue({ status: 200, data: {} });
 
     service.scheduleSync('pl-1');
-    await jest.advanceTimersByTimeAsync(59_000);
+    await jest.advanceTimersByTimeAsync(299_000);
     expect(httpService.put).not.toHaveBeenCalled();
 
     service.scheduleSync('pl-1');
-    await jest.advanceTimersByTimeAsync(59_000);
+    await jest.advanceTimersByTimeAsync(299_000);
     expect(httpService.put).not.toHaveBeenCalled();
 
     await jest.advanceTimersByTimeAsync(1_000);
@@ -575,7 +575,7 @@ describe('SharingService debounced sync', () => {
     await service.revokePlaylistShare('pl-1');
 
     expect(jest.getTimerCount()).toBe(0);
-    await jest.advanceTimersByTimeAsync(60_000);
+    await jest.advanceTimersByTimeAsync(300_000);
 
     expect(httpService.put).not.toHaveBeenCalled();
     expect(httpService.delete).toHaveBeenCalledTimes(1);
@@ -595,7 +595,7 @@ describe('SharingService debounced sync', () => {
     await service.publish('pl-1');
 
     expect(jest.getTimerCount()).toBe(0);
-    await jest.advanceTimersByTimeAsync(60_000);
+    await jest.advanceTimersByTimeAsync(300_000);
     expect(httpService.post).toHaveBeenCalledTimes(1);
     expect(httpService.put).not.toHaveBeenCalled();
   });
@@ -609,7 +609,7 @@ describe('SharingService debounced sync', () => {
     service.scheduleSync('pl-2');
     service.cancelScheduledSync('pl-1');
 
-    await jest.advanceTimersByTimeAsync(60_000);
+    await jest.advanceTimersByTimeAsync(300_000);
     expect(httpService.put).toHaveBeenCalledTimes(1);
   });
 
@@ -621,7 +621,7 @@ describe('SharingService debounced sync', () => {
     service.scheduleSync('pl-1');
     service.onModuleDestroy();
 
-    await jest.advanceTimersByTimeAsync(120_000);
+    await jest.advanceTimersByTimeAsync(300_000);
     expect(httpService.put).not.toHaveBeenCalled();
   });
 
@@ -661,7 +661,7 @@ describe('SharingService debounced sync', () => {
     garbage.db.query.playlist.findFirst.mockResolvedValue(publicRow());
     garbage.httpService.put.mockResolvedValue({ status: 200, data: {} });
     garbage.service.scheduleSync('pl-1');
-    await jest.advanceTimersByTimeAsync(59_999);
+    await jest.advanceTimersByTimeAsync(299_999);
     expect(garbage.httpService.put).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     expect(garbage.httpService.put).toHaveBeenCalledTimes(1);

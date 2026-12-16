@@ -200,7 +200,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Trailing debounce for public-playlist syncs, in ms. Reads
-   * `SONIC_WEB_SYNC_DEBOUNCE_MS` (default 60s); unparsable values fall back
+   * `SONIC_WEB_SYNC_DEBOUNCE_MS` (default 5m); unparsable values fall back
    * to the default and negatives clamp to 0, which disables the debounce.
    */
   private syncDebounceMs(): number {
