@@ -36,6 +36,15 @@ The application runs as two distinct processes:
 1. **API Server**: Entry point in [src/apps/api/main.ts](/src/apps/api/main.ts). Handles HTTP traffic, authentication, and validation.
 2. **Background Worker**: Entry point in [src/apps/worker/main.ts](/src/apps/worker/main.ts). Receives HTTP processing requests and queues them in memory to prepare media.
 
+### Worker Docker Image
+
+`Dockerfile.worker` builds the worker as a Docker service (Render):
+
+- Base `node:22-bookworm` (resolved `undici@8.14.0` requires Node `>= 22.19.0`).
+- System deps: `ffmpeg`, `python3`/`python3-pip`, plus latest `yt-dlp` via pip. JS deps via `npm ci` with install scripts enabled (`ffmpeg-static` and `bcrypt` need them).
+- The image ships no `cookies.txt`; `.dockerignore` excludes `node_modules`, `dist`, `data`, `logs`, `.env*`, `cookies.txt`, `.git`, `coverage`.
+- `CMD` runs `node dist/apps/worker/main.js`. Without `DATABASE_URL`/`WORKER_SECRET`/database connectivity the worker keeps serving `GET /health` as `waiting-for-config` on `WORKER_PORT` (default 3001) instead of exiting.
+
 ### Module Layout
 
 - **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Listening, Home).
