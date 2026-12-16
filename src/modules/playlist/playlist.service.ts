@@ -418,9 +418,9 @@ export class PlaylistService {
           .update(schema.playlist)
           .set({ sharePending: true })
           .where(eq(schema.playlist.id, playlistId));
-        void this.sharingService
-          .syncNow(playlistId)
-          .finally(() => this.playlistCache.delete(playlistId));
+        this.sharingService.scheduleSync(playlistId, () =>
+          this.playlistCache.delete(playlistId),
+        );
       }
 
       return {
@@ -511,9 +511,9 @@ export class PlaylistService {
           .update(schema.playlist)
           .set({ sharePending: true })
           .where(eq(schema.playlist.id, playlistId));
-        void this.sharingService
-          .syncNow(playlistId)
-          .finally(() => this.playlistCache.delete(playlistId));
+        this.sharingService.scheduleSync(playlistId, () =>
+          this.playlistCache.delete(playlistId),
+        );
       }
 
       return {
@@ -540,6 +540,8 @@ export class PlaylistService {
       if (playlist.isSystem) {
         throw new BadRequestException('System playlists cannot be deleted');
       }
+
+      this.sharingService.cancelScheduledSync(playlistId);
 
       // Durable revoke first: once the row (and its secret) is gone, a
       // failed remote DELETE could never be retried. If this insert
@@ -707,10 +709,8 @@ export class PlaylistService {
       throw new NotFoundException('Playlist not found');
     }
 
-    if (existing.isSystem && dto.isPublic === true) {
-      throw new BadRequestException(
-        'Favorites and system playlists cannot be shared.',
-      );
+    if (existing.isSystem && dto.name !== undefined) {
+      throw new BadRequestException("Favorites can't be renamed");
     }
 
     const wasPublic = existing.isPublic;
@@ -743,7 +743,6 @@ export class PlaylistService {
             and(
               eq(schema.playlist.id, playListId),
               eq(schema.playlist.userId, userId),
-              eq(schema.playlist.isSystem, false),
             ),
           )
           .returning();
@@ -801,16 +800,16 @@ export class PlaylistService {
       return this.stripShareSecret(updatedPlaylist);
     }
 
-    // Edit while public: push the new snapshot asynchronously.
+    // Edit while public: push the new snapshot on a trailing debounce.
     if (
       wasPublic &&
       (dto.name !== undefined ||
         dto.description !== undefined ||
         dto.isPublic === true)
     ) {
-      void this.sharingService
-        .syncNow(playListId)
-        .finally(() => this.playlistCache.delete(playListId));
+      this.sharingService.scheduleSync(playListId, () =>
+        this.playlistCache.delete(playListId),
+      );
     }
 
     return this.stripShareSecret(updatedPlaylist);

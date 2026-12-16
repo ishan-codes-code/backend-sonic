@@ -16,7 +16,10 @@ import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { lastValueFrom } from 'rxjs';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
 import * as schema from '../../infrastructure/database/schema';
-import { SONIC_WEB_URL_DEFAULT } from '../../infrastructure/config/runtime-config';
+import {
+  SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT,
+  SONIC_WEB_URL_DEFAULT,
+} from '../../infrastructure/config/runtime-config';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { SongCatalogService } from '../song/song-catalog.service';
 import { ArtistService } from '../song/artist.service';
@@ -169,6 +172,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private sweeping = false;
   private readonly shareQueues = new Map<string, Promise<void>>();
+  private readonly syncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     @Inject(DRIZZLE_PROVIDER)
@@ -188,6 +192,24 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    // No flush: every scheduled sync committed sharePending=true first,
+    // so the next boot's sweep retries whatever was still debounced.
+    for (const timer of this.syncTimers.values()) clearTimeout(timer);
+    this.syncTimers.clear();
+  }
+
+  /**
+   * Trailing debounce for public-playlist syncs, in ms. Reads
+   * `SONIC_WEB_SYNC_DEBOUNCE_MS` (default 5m); unparsable values fall back
+   * to the default and negatives clamp to 0, which disables the debounce.
+   */
+  private syncDebounceMs(): number {
+    const raw =
+      this.configService.get<string>('SONIC_WEB_SYNC_DEBOUNCE_MS') ??
+      SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT;
+    const parsed = Math.floor(Number(raw));
+    if (!Number.isFinite(parsed)) return Number(SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT);
+    return Math.max(0, parsed);
   }
 
   private baseUrl(): string {
@@ -329,16 +351,42 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * matches the operation that just ran (re-read at clear/set time), so a
    * late sync success cannot clear a newer revoke intent and vice versa.
    */
+  private snapshotTime(value: unknown): number | null {
+    if (value instanceof Date) {
+      const time = value.getTime();
+      return Number.isFinite(time) ? time : null;
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+      const time = new Date(value).getTime();
+      return Number.isFinite(time) ? time : null;
+    }
+    return null;
+  }
+
+  /** True when no newer edit landed after the snapshot was loaded. */
+  private isSnapshotCurrent(currentUpdatedAt: unknown, expected: unknown): boolean {
+    const expectedTime = this.snapshotTime(expected);
+    if (expectedTime === null) return true;
+    const currentTime = this.snapshotTime(currentUpdatedAt);
+    return currentTime === null || currentTime === expectedTime;
+  }
+
   private async setPendingIfState(
     playlistId: string,
     pending: boolean,
     expectPublic: boolean,
+    expectedUpdatedAt?: unknown,
   ): Promise<void> {
     const current: any = await this.db.query.playlist.findFirst({
       where: eq(schema.playlist.id, playlistId),
-      columns: { isPublic: true },
+      columns: { isPublic: true, updatedAt: true },
     });
     if (!current || current.isPublic !== expectPublic) return;
+    // Clearing is conditional on the delivered snapshot: a newer edit
+    // (newer updatedAt) keeps its pending flag for the sweep to retry.
+    if (!pending && !this.isSnapshotCurrent(current.updatedAt, expectedUpdatedAt)) {
+      return;
+    }
     await this.db
       .update(schema.playlist)
       .set({ sharePending: pending })
@@ -355,7 +403,20 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
     shareId: string,
     shareSecret: string,
     markPublic: boolean,
+    expectedUpdatedAt?: unknown,
   ): Promise<boolean> {
+    // Store the new credentials regardless, but clear pending only when
+    // the delivered snapshot is still current; a newer edit keeps it.
+    let sharePending = false;
+    if (this.snapshotTime(expectedUpdatedAt) !== null) {
+      const current: any = await this.db.query.playlist.findFirst({
+        where: eq(schema.playlist.id, playlistId),
+        columns: { updatedAt: true },
+      });
+      if (current && !this.isSnapshotCurrent(current.updatedAt, expectedUpdatedAt)) {
+        sharePending = true;
+      }
+    }
     const where = markPublic
       ? eq(schema.playlist.id, playlistId)
       : and(
@@ -366,8 +427,8 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
       .update(schema.playlist)
       .set(
         markPublic
-          ? { shareId, shareSecret, isPublic: true, sharePending: false }
-          : { shareId, shareSecret, sharePending: false },
+          ? { shareId, shareSecret, isPublic: true, sharePending }
+          : { shareId, shareSecret, sharePending },
       )
       .where(where)
       .returning({ id: schema.playlist.id });
@@ -406,6 +467,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * On failure the playlist stays private (`isPublic` unchanged).
    */
   async publish(playlistId: string): Promise<void> {
+    this.cancelScheduledSync(playlistId);
     return this.enqueue(playlistId, () => this.doPublish(playlistId));
   }
 
@@ -414,12 +476,6 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
     if (!playlist) {
       throw new NotFoundException('Playlist not found');
     }
-    if (playlist.isSystem) {
-      throw new BadRequestException(
-        'Favorites and system playlists cannot be shared.',
-      );
-    }
-
     const body = buildSonicWebBody(playlist);
     if (body.tracks.length === 0) {
       throw new BadRequestException(
@@ -494,11 +550,47 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
     return this.enqueue(playlistId, () => this.doSyncNow(playlistId));
   }
 
+  /**
+   * Schedule a trailing debounced sync for a public playlist.
+   * Re-scheduling resets the timer, so N rapid edits produce exactly one
+   * PUT with the latest snapshot (syncNow re-reads the row when it runs).
+   * Callers must commit `sharePending=true` first (they do), so a crash
+   * mid-debounce is retried by the sweep. A 0ms debounce runs immediately.
+   * `onSettled` runs when the fired sync finishes (not when cancelled).
+   */
+  scheduleSync(playlistId: string, onSettled?: () => void): void {
+    this.cancelScheduledSync(playlistId);
+    const delay = this.syncDebounceMs();
+    if (delay <= 0) {
+      void this.syncNow(playlistId).finally(() => onSettled?.());
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.syncTimers.delete(playlistId);
+      void this.syncNow(playlistId).finally(() => onSettled?.());
+    }, delay);
+    timer.unref?.();
+    this.syncTimers.set(playlistId, timer);
+  }
+
+  /**
+   * Drop a pending debounced sync, if any. Publish, revoke, and playlist
+   * delete cancel first so a stale timer can never PUT after them.
+   */
+  cancelScheduledSync(playlistId: string): void {
+    const timer = this.syncTimers.get(playlistId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.syncTimers.delete(playlistId);
+    }
+  }
+
   private async doSyncNow(playlistId: string): Promise<void> {
     try {
       const playlist: any = await this.loadPlaylist(playlistId);
-      if (!playlist || !playlist.isPublic || playlist.isSystem) return;
+      if (!playlist || !playlist.isPublic) return;
 
+      const snapshotUpdatedAt = playlist.updatedAt;
       const body = buildSonicWebBody(playlist);
 
       if (playlist.shareId && playlist.shareSecret) {
@@ -509,7 +601,12 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
           playlist.shareSecret,
         );
         if (this.is2xx(put.status)) {
-          await this.setPendingIfState(playlistId, false, true);
+          await this.setPendingIfState(
+            playlistId,
+            false,
+            true,
+            snapshotUpdatedAt,
+          );
           return;
         }
         if (put.status !== 404) {
@@ -546,6 +643,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
           shareId,
           shareSecret,
           false,
+          snapshotUpdatedAt,
         );
       } catch {
         persisted = false;
@@ -595,6 +693,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * PUT and revive the same id).
    */
   async revokePlaylistShare(playlistId: string): Promise<void> {
+    this.cancelScheduledSync(playlistId);
     return this.enqueue(playlistId, () => this.doRevokePlaylistShare(playlistId));
   }
 
@@ -678,10 +777,6 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
         .where(eq(schema.playlist.sharePending, true));
 
       for (const row of pending) {
-        if (row.isSystem) {
-          await this.setSharePending(row.id, false);
-          continue;
-        }
         if (row.isPublic) {
           await this.syncNow(row.id);
         } else if (row.shareId && row.shareSecret) {

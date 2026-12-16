@@ -71,7 +71,7 @@ function queueSelects(db: any, results: any[][]) {
   return chains;
 }
 
-function createService() {
+function createService(opts: { syncDebounceMs?: string } = {}) {
   const db: any = {
     query: { playlist: { findFirst: jest.fn() } },
     select: jest.fn(),
@@ -86,8 +86,11 @@ function createService() {
     delete: jest.fn(),
   };
   const configService: any = {
-    get: (key: string) =>
-      key === 'SONIC_WEB_URL' ? 'https://sonic.example/' : undefined,
+    get: (key: string) => {
+      if (key === 'SONIC_WEB_URL') return 'https://sonic.example/';
+      if (key === 'SONIC_WEB_SYNC_DEBOUNCE_MS') return opts.syncDebounceMs;
+      return undefined;
+    },
   };
   const songCatalogService: any = {
     findByYoutubeId: jest.fn(),
@@ -245,15 +248,37 @@ describe('SharingService.publish', () => {
     expect(httpService.put).not.toHaveBeenCalled();
   });
 
-  it('blocks Favorites/system playlists', async () => {
-    const { service, db, httpService } = createService();
+  it('publishes Favorites like any playlist', async () => {
+    const { service, db, httpService, updateChain } = createService();
     db.query.playlist.findFirst.mockResolvedValue(
       loadedPlaylist({ isSystem: true, name: 'Favorites' }),
+    );
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: SHARE_ID, secret: SHARE_SECRET },
+    });
+
+    await service.publish('pl-1');
+
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+      isPublic: true,
+      sharePending: false,
+    });
+  });
+
+  it('rejects publishing an empty Favorites with the existing 400', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({ isSystem: true, name: 'Favorites', songs: [] }),
     );
 
     const err: any = await service.publish('pl-1').catch((e) => e);
 
     expect(err.status).toBe(HttpStatus.BAD_REQUEST);
+    expect(String(err.message)).toMatch(/at least one song/i);
     expect(httpService.post).not.toHaveBeenCalled();
     expect(httpService.put).not.toHaveBeenCalled();
   });
@@ -326,6 +351,81 @@ describe('SharingService sync / revoke', () => {
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
+  it('syncNow PUT success does not clear pending for a newer edit', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    const loadedAt = new Date('2026-01-01T00:00:00Z');
+    const editedAt = new Date('2026-01-01T00:01:00Z');
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(
+        loadedPlaylist({
+          isPublic: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+          updatedAt: loadedAt,
+        }),
+      )
+      .mockResolvedValue({ isPublic: true, updatedAt: editedAt });
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).not.toHaveBeenCalledWith({
+      sharePending: false,
+    });
+  });
+
+  it('syncNow PUT success clears pending when snapshot is still current', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    const loadedAt = new Date('2026-01-01T00:00:00Z');
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(
+        loadedPlaylist({
+          isPublic: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+          updatedAt: loadedAt,
+        }),
+      )
+      .mockResolvedValue({ isPublic: true, updatedAt: loadedAt });
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.syncNow('pl-1');
+
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('syncNow POST persist keeps pending for a newer edit', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    const loadedAt = new Date('2026-01-01T00:00:00Z');
+    const editedAt = new Date('2026-01-01T00:01:00Z');
+    db.query.playlist.findFirst
+      .mockResolvedValueOnce(
+        loadedPlaylist({
+          isPublic: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+          updatedAt: loadedAt,
+        }),
+      )
+      .mockResolvedValue({ updatedAt: editedAt });
+    httpService.put.mockResolvedValue({ status: 404, data: {} });
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: 'NewShare12', secret: 'new-secret' },
+    });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({
+      shareId: 'NewShare12',
+      shareSecret: 'new-secret',
+      sharePending: true,
+    });
+    expect(httpService.delete).not.toHaveBeenCalled();
+  });
+
   it('syncNow sets sharePending on failure', async () => {
     const { service, db, httpService, updateChain } = createService();
     db.query.playlist.findFirst.mockResolvedValue(
@@ -340,6 +440,43 @@ describe('SharingService sync / revoke', () => {
     await service.syncNow('pl-1');
 
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: true });
+  });
+
+  it('syncNow syncs a public Favorites like any playlist', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        isPublic: true,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.syncNow('pl-1');
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('revokePlaylistShare revokes a Favorites share like any playlist', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.delete.mockResolvedValue({ status: 204, data: {} });
+
+    await service.revokePlaylistShare('pl-1');
+
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
   it('syncNow falls through to a fresh POST when PUT returns 404', async () => {
@@ -446,6 +583,185 @@ describe('SharingService sync / revoke', () => {
   });
 });
 
+describe('SharingService debounced sync', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function publicRow() {
+    return loadedPlaylist({
+      isPublic: true,
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+    });
+  }
+
+  it('coalesces N rapid edits into one PUT with the latest snapshot', async () => {
+    const { service, db, httpService } = createService();
+    const row = publicRow();
+    db.query.playlist.findFirst.mockImplementation(async () => row);
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    row.name = 'Edit two';
+    service.scheduleSync('pl-1');
+    row.name = 'Edit three';
+    service.scheduleSync('pl-1');
+
+    expect(httpService.put).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(1);
+
+    await jest.advanceTimersByTimeAsync(300_000);
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(httpService.put.mock.calls[0][1].name).toBe('Edit three');
+  });
+
+  it('re-scheduling resets the timer', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(299_000);
+    expect(httpService.put).not.toHaveBeenCalled();
+
+    service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(299_000);
+    expect(httpService.put).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('unpublish during the debounce cancels the PUT and revokes', async () => {
+    const { service, db, httpService } = createService();
+    const row = publicRow();
+    db.query.playlist.findFirst.mockImplementation(async () => row);
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+    httpService.delete.mockResolvedValue({ status: 204, data: {} });
+
+    service.scheduleSync('pl-1');
+    row.isPublic = false; // unpublish commits before the revoke runs
+    await service.revokePlaylistShare('pl-1');
+
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(300_000);
+
+    expect(httpService.put).not.toHaveBeenCalled();
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('publish cancels a pending debounced sync', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(loadedPlaylist());
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: SHARE_ID, secret: SHARE_SECRET },
+    });
+
+    service.scheduleSync('pl-1');
+    expect(jest.getTimerCount()).toBe(1);
+
+    await service.publish('pl-1');
+
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(httpService.put).not.toHaveBeenCalled();
+  });
+
+  it('cancelScheduledSync drops the pending sync without touching others', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    service.scheduleSync('pl-2');
+    service.cancelScheduledSync('pl-1');
+
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroy clears pending timers without flushing', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    service.onModuleDestroy();
+
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(httpService.put).not.toHaveBeenCalled();
+  });
+
+  it('runs onSettled when the debounced sync finishes, not on cancel', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    const settled = jest.fn();
+    service.scheduleSync('pl-1', settled);
+    expect(settled).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledTimes(1);
+
+    const cancelled = jest.fn();
+    service.scheduleSync('pl-1', cancelled);
+    service.cancelScheduledSync('pl-1');
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(cancelled).not.toHaveBeenCalled();
+  });
+
+  it('debounce 0 runs the sync immediately like before', async () => {
+    const { service, db, httpService } = createService({ syncDebounceMs: '0' });
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+
+    expect(jest.getTimerCount()).toBe(0);
+    const pending = (service as any).shareQueues.get('pl-1');
+    expect(pending).toBeDefined();
+    await pending;
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors a custom debounce, clamps negatives, falls back on garbage', async () => {
+    const fast = createService({ syncDebounceMs: '5000' });
+    fast.db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    fast.httpService.put.mockResolvedValue({ status: 200, data: {} });
+    fast.service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(fast.httpService.put).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fast.httpService.put).toHaveBeenCalledTimes(1);
+
+    const negative = createService({ syncDebounceMs: '-5' });
+    negative.db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    negative.httpService.put.mockResolvedValue({ status: 200, data: {} });
+    negative.service.scheduleSync('pl-1');
+    expect(jest.getTimerCount()).toBe(0);
+    await (negative.service as any).shareQueues.get('pl-1');
+    expect(negative.httpService.put).toHaveBeenCalledTimes(1);
+
+    const garbage = createService({ syncDebounceMs: 'soon' });
+    garbage.db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    garbage.httpService.put.mockResolvedValue({ status: 200, data: {} });
+    garbage.service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(299_999);
+    expect(garbage.httpService.put).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(garbage.httpService.put).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('SharingService sweep', () => {
   it('retries a pending PUT and clears sharePending', async () => {
     const { service, db, httpService, updateChain } = createService();
@@ -473,6 +789,68 @@ describe('SharingService sweep', () => {
     await service.sweepNow();
 
     expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('syncs a pending system row like any other', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    queueSelects(db, [
+      [
+        {
+          id: 'pl-1',
+          isPublic: true,
+          isSystem: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+        },
+      ],
+      [],
+    ]);
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        isPublic: true,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    await service.sweepNow();
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
+  });
+
+  it('revokes a pending private system row like any other', async () => {
+    const { service, db, httpService, updateChain } = createService();
+    queueSelects(db, [
+      [
+        {
+          id: 'pl-1',
+          isPublic: false,
+          isSystem: true,
+          shareId: SHARE_ID,
+          shareSecret: SHARE_SECRET,
+        },
+      ],
+      [],
+    ]);
+    db.query.playlist.findFirst.mockResolvedValue(
+      loadedPlaylist({
+        isSystem: true,
+        name: 'Favorites',
+        isPublic: false,
+        shareId: SHARE_ID,
+        shareSecret: SHARE_SECRET,
+      }),
+    );
+    httpService.delete.mockResolvedValue({ status: 204, data: {} });
+
+    await service.sweepNow();
+
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
     expect(updateChain.set).toHaveBeenCalledWith({ sharePending: false });
   });
 
@@ -725,6 +1103,34 @@ describe('SharingService.saveSharedPlaylist', () => {
 
     expect(res.name).toBe('Favorites (2)');
     expect(playlistInsertChain.values.mock.calls[0][0].name).toBe('Favorites (2)');
+  });
+
+  it('walks past Favorites (2) when it is already taken', async () => {
+    const ctx = createService();
+    const { db, httpService } = ctx;
+    httpService.get.mockResolvedValue({
+      status: 200,
+      data: { name: 'Favorites', description: null, tracks: snapshotTracks },
+    });
+    queueSelects(db, [
+      [
+        { id: 'song-a', youtubeId: YT_A },
+        { id: 'song-b', youtubeId: YT_B },
+      ],
+      [{ name: 'Favorites' }, { name: 'Favorites (2)' }],
+    ]);
+    const playlistInsertChain = makeChain([
+      { id: 'pl-new', name: 'Favorites (3)' },
+    ]);
+    db.insert.mockImplementation((table: any) => {
+      if (table === schema.playlist) return playlistInsertChain;
+      if (table === schema.songs) return makeChain([{ id: 'song-x' }]);
+      return makeChain([]);
+    });
+    const res = await ctx.service.saveSharedPlaylist('user-1', SHARE_ID);
+
+    expect(res.name).toBe('Favorites (3)');
+    expect(playlistInsertChain.values.mock.calls[0][0].name).toBe('Favorites (3)');
   });
 });
 
