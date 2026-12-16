@@ -16,7 +16,10 @@ import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { lastValueFrom } from 'rxjs';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
 import * as schema from '../../infrastructure/database/schema';
-import { SONIC_WEB_URL_DEFAULT } from '../../infrastructure/config/runtime-config';
+import {
+  SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT,
+  SONIC_WEB_URL_DEFAULT,
+} from '../../infrastructure/config/runtime-config';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { SongCatalogService } from '../song/song-catalog.service';
 import { ArtistService } from '../song/artist.service';
@@ -169,6 +172,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private sweeping = false;
   private readonly shareQueues = new Map<string, Promise<void>>();
+  private readonly syncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     @Inject(DRIZZLE_PROVIDER)
@@ -188,6 +192,24 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    // No flush: every scheduled sync committed sharePending=true first,
+    // so the next boot's sweep retries whatever was still debounced.
+    for (const timer of this.syncTimers.values()) clearTimeout(timer);
+    this.syncTimers.clear();
+  }
+
+  /**
+   * Trailing debounce for public-playlist syncs, in ms. Reads
+   * `SONIC_WEB_SYNC_DEBOUNCE_MS` (default 60s); unparsable values fall back
+   * to the default and negatives clamp to 0, which disables the debounce.
+   */
+  private syncDebounceMs(): number {
+    const raw =
+      this.configService.get<string>('SONIC_WEB_SYNC_DEBOUNCE_MS') ??
+      SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT;
+    const parsed = Math.floor(Number(raw));
+    if (!Number.isFinite(parsed)) return Number(SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT);
+    return Math.max(0, parsed);
   }
 
   private baseUrl(): string {
@@ -406,6 +428,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * On failure the playlist stays private (`isPublic` unchanged).
    */
   async publish(playlistId: string): Promise<void> {
+    this.cancelScheduledSync(playlistId);
     return this.enqueue(playlistId, () => this.doPublish(playlistId));
   }
 
@@ -486,6 +509,40 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    */
   async syncNow(playlistId: string): Promise<void> {
     return this.enqueue(playlistId, () => this.doSyncNow(playlistId));
+  }
+
+  /**
+   * Schedule a trailing debounced sync for a public playlist.
+   * Re-scheduling resets the timer, so N rapid edits produce exactly one
+   * PUT with the latest snapshot (syncNow re-reads the row when it runs).
+   * Callers must commit `sharePending=true` first (they do), so a crash
+   * mid-debounce is retried by the sweep. A 0ms debounce runs immediately.
+   */
+  scheduleSync(playlistId: string): void {
+    this.cancelScheduledSync(playlistId);
+    const delay = this.syncDebounceMs();
+    if (delay <= 0) {
+      void this.syncNow(playlistId);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.syncTimers.delete(playlistId);
+      void this.syncNow(playlistId);
+    }, delay);
+    timer.unref?.();
+    this.syncTimers.set(playlistId, timer);
+  }
+
+  /**
+   * Drop a pending debounced sync, if any. Publish, revoke, and playlist
+   * delete cancel first so a stale timer can never PUT after them.
+   */
+  cancelScheduledSync(playlistId: string): void {
+    const timer = this.syncTimers.get(playlistId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.syncTimers.delete(playlistId);
+    }
   }
 
   private async doSyncNow(playlistId: string): Promise<void> {
@@ -589,6 +646,7 @@ export class SharingService implements OnModuleInit, OnModuleDestroy {
    * PUT and revive the same id).
    */
   async revokePlaylistShare(playlistId: string): Promise<void> {
+    this.cancelScheduledSync(playlistId);
     return this.enqueue(playlistId, () => this.doRevokePlaylistShare(playlistId));
   }
 

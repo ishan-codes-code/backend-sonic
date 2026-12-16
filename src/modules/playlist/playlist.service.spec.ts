@@ -59,6 +59,8 @@ function createService(opts: { storageMode?: string } = {}, overrides: any = {})
   const sharingService = {
     publish: jest.fn().mockResolvedValue(undefined),
     syncNow: jest.fn().mockResolvedValue(undefined),
+    scheduleSync: jest.fn(),
+    cancelScheduledSync: jest.fn(),
     revokePlaylistShare: jest.fn().mockResolvedValue(undefined),
     handleDeletedShare: jest.fn().mockResolvedValue(undefined),
     fetchPreview: jest.fn(),
@@ -299,7 +301,7 @@ describe('PlaylistService sharing toggle', () => {
     expect((service as any).playlistCache.has('playlist-1')).toBe(false);
   });
 
-  it('deletes the playlist cache again after syncNow completes', async () => {
+  it('edit while public schedules a debounced sync and drops the cache', async () => {
     const { service, db, sharingService } = createService();
     const existingPublic = {
       ...existingPrivate,
@@ -311,13 +313,12 @@ describe('PlaylistService sharing toggle', () => {
     db.update.mockReturnValue(
       makeUpdateChain([{ ...existingPublic, name: 'Renamed' }]),
     );
-    sharingService.syncNow.mockImplementation(async () => {
-      (service as any).playlistCache.set('playlist-1', { stale: true });
-    });
+    (service as any).playlistCache.set('playlist-1', { stale: true });
 
     await service.updatePlaylist('user-1', 'playlist-1', { name: 'Renamed' });
-    await new Promise((resolve) => setImmediate(resolve));
 
+    expect(sharingService.scheduleSync).toHaveBeenCalledWith('playlist-1');
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
     expect((service as any).playlistCache.has('playlist-1')).toBe(false);
   });
 
@@ -352,7 +353,7 @@ describe('PlaylistService sharing toggle', () => {
     expect(events).toEqual(['db-update', 'revoke']);
   });
 
-  it('rename while public commits sharePending=true before syncNow', async () => {
+  it('rename while public commits sharePending=true before scheduleSync', async () => {
     const events: string[] = [];
     const { service, db, sharingService } = createService();
     const existingPublic = {
@@ -370,8 +371,8 @@ describe('PlaylistService sharing toggle', () => {
       return chain;
     });
     db.update.mockReturnValue(chain);
-    sharingService.syncNow.mockImplementation(async () => {
-      events.push('sync');
+    sharingService.scheduleSync.mockImplementation(() => {
+      events.push('schedule');
     });
 
     await service.updatePlaylist('user-1', 'playlist-1', { name: 'Renamed' });
@@ -380,7 +381,7 @@ describe('PlaylistService sharing toggle', () => {
       name: 'Renamed',
       sharePending: true,
     });
-    expect(events).toEqual(['db-update', 'sync']);
+    expect(events).toEqual(['db-update', 'schedule']);
   });
 
   it('PATCH isPublic=true on Favorites publishes like any playlist', async () => {
@@ -576,5 +577,91 @@ describe('PlaylistService.deletePlaylist sharing', () => {
     expect(deleteRow).not.toHaveBeenCalled();
     expect(db.insert).not.toHaveBeenCalled();
     expect(sharingService.handleDeletedShare).not.toHaveBeenCalled();
+  });
+
+  it('cancels any pending debounced sync', async () => {
+    const { service, db, sharingService } = createService(
+      {},
+      {
+        playlistRepository: {
+          findByIdAndUserId: jest.fn(async () => sharedPlaylist),
+          deletePlaylist: jest.fn(async () => [sharedPlaylist]),
+        },
+      },
+    );
+    db.insert.mockReturnValue(makeInsertChain([]));
+
+    await service.deletePlaylist('user-1', 'playlist-1');
+
+    expect(sharingService.cancelScheduledSync).toHaveBeenCalledWith(
+      'playlist-1',
+    );
+  });
+});
+
+describe('PlaylistService song edits schedule debounced sync', () => {
+  function songEditContext(isPublic: boolean) {
+    const ctx = createService(
+      {},
+      {
+        playlistRepository: {
+          findByIdAndUserId: jest.fn(async () => ({
+            id: 'playlist-1',
+            isPublic,
+            thumbnailUrl: [],
+          })),
+          removeSongFromPlaylist: jest.fn(async () => ({ id: 'ps-1' })),
+        },
+        db: {
+          query: {
+            playlist: { findFirst: jest.fn() },
+            songs: { findFirst: jest.fn(async () => ({ image: null })) },
+          },
+          select: jest.fn(),
+        },
+      },
+    );
+    const selectChain: any = {};
+    selectChain.from = jest.fn(() => selectChain);
+    selectChain.where = jest.fn(() => Promise.resolve([{ maxPosition: 0 }]));
+    (ctx.db.select as jest.Mock).mockReturnValue(selectChain);
+    const updateChain = makeUpdateChain([]);
+    ctx.db.update.mockReturnValue(updateChain);
+    ctx.db.insert.mockReturnValue(makeInsertChain([]));
+    return { ...ctx, updateChain };
+  }
+
+  it('add song while public commits pending and schedules a sync', async () => {
+    const { service, sharingService, updateChain } = songEditContext(true);
+
+    await service.addSongToPlaylist('user-1', {
+      playlistId: 'playlist-1',
+      songId: 'song-1',
+    });
+
+    expect(updateChain.set).toHaveBeenCalledWith({ sharePending: true });
+    expect(sharingService.scheduleSync).toHaveBeenCalledWith('playlist-1');
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
+  });
+
+  it('add song while private schedules nothing', async () => {
+    const { service, sharingService } = songEditContext(false);
+
+    await service.addSongToPlaylist('user-1', {
+      playlistId: 'playlist-1',
+      songId: 'song-1',
+    });
+
+    expect(sharingService.scheduleSync).not.toHaveBeenCalled();
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
+  });
+
+  it('remove song while public schedules a sync', async () => {
+    const { service, sharingService } = songEditContext(true);
+
+    await service.removeSongFromPlaylist('user-1', 'playlist-1', 'song-1');
+
+    expect(sharingService.scheduleSync).toHaveBeenCalledWith('playlist-1');
+    expect(sharingService.syncNow).not.toHaveBeenCalled();
   });
 });

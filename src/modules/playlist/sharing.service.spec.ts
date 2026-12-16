@@ -71,7 +71,7 @@ function queueSelects(db: any, results: any[][]) {
   return chains;
 }
 
-function createService() {
+function createService(opts: { syncDebounceMs?: string } = {}) {
   const db: any = {
     query: { playlist: { findFirst: jest.fn() } },
     select: jest.fn(),
@@ -86,8 +86,11 @@ function createService() {
     delete: jest.fn(),
   };
   const configService: any = {
-    get: (key: string) =>
-      key === 'SONIC_WEB_URL' ? 'https://sonic.example/' : undefined,
+    get: (key: string) => {
+      if (key === 'SONIC_WEB_URL') return 'https://sonic.example/';
+      if (key === 'SONIC_WEB_SYNC_DEBOUNCE_MS') return opts.syncDebounceMs;
+      return undefined;
+    },
   };
   const songCatalogService: any = {
     findByYoutubeId: jest.fn(),
@@ -502,6 +505,166 @@ describe('SharingService sync / revoke', () => {
 
     expect(db.insert).not.toHaveBeenCalled();
     expect(deleteChain.where).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SharingService debounced sync', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function publicRow() {
+    return loadedPlaylist({
+      isPublic: true,
+      shareId: SHARE_ID,
+      shareSecret: SHARE_SECRET,
+    });
+  }
+
+  it('coalesces N rapid edits into one PUT with the latest snapshot', async () => {
+    const { service, db, httpService } = createService();
+    const row = publicRow();
+    db.query.playlist.findFirst.mockImplementation(async () => row);
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    row.name = 'Edit two';
+    service.scheduleSync('pl-1');
+    row.name = 'Edit three';
+    service.scheduleSync('pl-1');
+
+    expect(httpService.put).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(1);
+
+    await jest.advanceTimersByTimeAsync(60_000);
+
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+    expect(httpService.put.mock.calls[0][1].name).toBe('Edit three');
+  });
+
+  it('re-scheduling resets the timer', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(59_000);
+    expect(httpService.put).not.toHaveBeenCalled();
+
+    service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(59_000);
+    expect(httpService.put).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('unpublish during the debounce cancels the PUT and revokes', async () => {
+    const { service, db, httpService } = createService();
+    const row = publicRow();
+    db.query.playlist.findFirst.mockImplementation(async () => row);
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+    httpService.delete.mockResolvedValue({ status: 204, data: {} });
+
+    service.scheduleSync('pl-1');
+    row.isPublic = false; // unpublish commits before the revoke runs
+    await service.revokePlaylistShare('pl-1');
+
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(60_000);
+
+    expect(httpService.put).not.toHaveBeenCalled();
+    expect(httpService.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('publish cancels a pending debounced sync', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(loadedPlaylist());
+    httpService.post.mockResolvedValue({
+      status: 201,
+      data: { id: SHARE_ID, secret: SHARE_SECRET },
+    });
+
+    service.scheduleSync('pl-1');
+    expect(jest.getTimerCount()).toBe(1);
+
+    await service.publish('pl-1');
+
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect(httpService.put).not.toHaveBeenCalled();
+  });
+
+  it('cancelScheduledSync drops the pending sync without touching others', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    service.scheduleSync('pl-2');
+    service.cancelScheduledSync('pl-1');
+
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroy clears pending timers without flushing', async () => {
+    const { service, db, httpService } = createService();
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+    service.onModuleDestroy();
+
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(httpService.put).not.toHaveBeenCalled();
+  });
+
+  it('debounce 0 runs the sync immediately like before', async () => {
+    const { service, db, httpService } = createService({ syncDebounceMs: '0' });
+    db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    httpService.put.mockResolvedValue({ status: 200, data: {} });
+
+    service.scheduleSync('pl-1');
+
+    expect(jest.getTimerCount()).toBe(0);
+    const pending = (service as any).shareQueues.get('pl-1');
+    expect(pending).toBeDefined();
+    await pending;
+    expect(httpService.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors a custom debounce, clamps negatives, falls back on garbage', async () => {
+    const fast = createService({ syncDebounceMs: '5000' });
+    fast.db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    fast.httpService.put.mockResolvedValue({ status: 200, data: {} });
+    fast.service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(fast.httpService.put).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fast.httpService.put).toHaveBeenCalledTimes(1);
+
+    const negative = createService({ syncDebounceMs: '-5' });
+    negative.db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    negative.httpService.put.mockResolvedValue({ status: 200, data: {} });
+    negative.service.scheduleSync('pl-1');
+    expect(jest.getTimerCount()).toBe(0);
+    await (negative.service as any).shareQueues.get('pl-1');
+    expect(negative.httpService.put).toHaveBeenCalledTimes(1);
+
+    const garbage = createService({ syncDebounceMs: 'soon' });
+    garbage.db.query.playlist.findFirst.mockResolvedValue(publicRow());
+    garbage.httpService.put.mockResolvedValue({ status: 200, data: {} });
+    garbage.service.scheduleSync('pl-1');
+    await jest.advanceTimersByTimeAsync(59_999);
+    expect(garbage.httpService.put).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(garbage.httpService.put).toHaveBeenCalledTimes(1);
   });
 });
 
