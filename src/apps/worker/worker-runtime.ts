@@ -18,6 +18,19 @@ export function isWorkerConfigured(config: RuntimeConfig): boolean {
 }
 
 /**
+ * One-line worker startup summary of yt-dlp auth. Takes only booleans, so
+ * cookie paths and proxy credentials cannot leak into the log.
+ */
+export function describeYtDlpAuthStatus(
+  cookiesConfigured: boolean,
+  proxyConfigured: boolean,
+): string {
+  const cookies = cookiesConfigured ? 'configured' : 'not configured';
+  const proxy = proxyConfigured ? 'configured' : 'not configured';
+  return `yt-dlp auth: cookies ${cookies}, proxy ${proxy}.`;
+}
+
+/**
  * True when a config reload changed any key the worker initializes from.
  * Only WORKER_SECRET is hot-reloaded; every other change (including
  * STORAGE_MODE, so the worker picks up the saved mode after setup) requires

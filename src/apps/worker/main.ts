@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -5,6 +6,7 @@ import helmet from 'helmet';
 import { AllExceptionsFilter } from '../../infrastructure/common/filters/all-exceptions.filter';
 import configuration from '../../infrastructure/config/configuration';
 import {
+  getDefaultYtDlpCookiesPath,
   loadRuntimeConfig,
   reloadRuntimeConfig,
   type RuntimeConfig,
@@ -12,6 +14,7 @@ import {
 import { WorkerHealthModule } from './worker-health.module';
 import { WorkerHealthService } from './worker-health.service';
 import {
+  describeYtDlpAuthStatus,
   getWorkerRuntimeState,
   hasRestartRequiredChanges,
   isDatabaseAvailable,
@@ -33,6 +36,18 @@ function logStateChange(state: WorkerRuntimeState): void {
       ? 'Worker waiting for DATABASE_URL, WORKER_SECRET, and database connectivity.'
       : 'Worker configuration and database are ready.';
   console.log(message);
+}
+
+/**
+ * Log once whether yt-dlp cookies and proxy are configured. Reports booleans
+ * only: cookie paths and proxy credentials never reach the log.
+ */
+function logYtDlpAuthStatus(configService: ConfigService): void {
+  const cookiesConfigured =
+    !!configService.get<string>('YTDLP_COOKIES_PATH') ||
+    existsSync(getDefaultYtDlpCookiesPath());
+  const proxyConfigured = !!configService.get<string>('YTDLP_PROXY');
+  console.log(describeYtDlpAuthStatus(cookiesConfigured, proxyConfigured));
 }
 
 function configureHttp(app: Awaited<ReturnType<typeof NestFactory.create>>) {
@@ -98,6 +113,7 @@ async function bootstrap(): Promise<void> {
   const healthService = waitingApp.get(WorkerHealthService);
   await waitingApp.listen(port);
   console.log(`Worker health server listening on port ${port}`);
+  logYtDlpAuthStatus(waitingConfig);
 
   const readyConfig = await waitForWorkerReadiness(
     () => reloadRuntimeConfig({ readOnly: true }),

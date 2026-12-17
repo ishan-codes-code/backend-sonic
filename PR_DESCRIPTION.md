@@ -127,6 +127,14 @@ Download reliability notes:
   and stack frame lines only. Bodies, headers, queries, tokens, SQL, params,
   detail fields, and class 22/23 DB messages are never logged; connection
   strings are redacted. Response bodies and statuses are unchanged.
+- yt-dlp auth for bot-check/429 responses: the `YTDLP_COOKIES_PATH` file is
+  copied (mode `0600`) into each download folder because secret files may be
+  read-only and yt-dlp writes cookies back, and the copy is removed with the
+  folder; a missing or unreadable file only warns and the download proceeds
+  without cookies. Optional `YTDLP_PROXY` is passed as `--proxy` with
+  credentials redacted from every log and error, including the stderr tail.
+  Worker start logs once whether cookies and proxy are configured (no
+  values). Unset variables behave as before.
 
 ### Playlist & Library Management
 

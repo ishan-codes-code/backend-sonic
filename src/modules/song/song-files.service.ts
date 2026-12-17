@@ -11,6 +11,7 @@ import { execSync, spawn } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { ConfigService } from '@nestjs/config';
+import { getDefaultYtDlpCookiesPath } from '../../infrastructure/config/runtime-config';
 import { R2Service } from '../../infrastructure/r2/r2.service';
 import { YTDLP_FAILURE_MARKER } from './song-job.constants';
 import {
@@ -181,6 +182,54 @@ export function killProcessTree(child: Pick<ChildProcess, 'pid' | 'kill'>): void
   }
 }
 
+/** Name of the cookies copy staged into each download's temp folder. */
+export const STAGED_COOKIES_FILENAME = 'cookies.txt';
+
+/**
+ * Redact the userinfo (credentials) of a proxy URL, keeping scheme and host.
+ * URLs without userinfo are returned unchanged.
+ */
+export function redactProxyUrl(proxy: string): string {
+  const schemeEnd = proxy.indexOf('://');
+  const authority = schemeEnd < 0 ? proxy : proxy.slice(schemeEnd + 3);
+  // The last '@' fails safe: a raw '@' inside the password still redacts
+  // fully, and the worst case is over-redacting the host, never a leak.
+  const at = authority.lastIndexOf('@');
+  if (at <= 0) return proxy;
+  // Only redact when '@' sits in the authority, not in the path.
+  const slash = authority.indexOf('/');
+  if (slash >= 0 && slash < at) return proxy;
+  const prefix = schemeEnd < 0 ? '' : proxy.slice(0, schemeEnd + 3);
+  return `${prefix}***${authority.slice(at)}`;
+}
+
+/** Extract the userinfo part of a proxy URL, when it carries credentials. */
+function getProxyUserinfo(proxy: string): string | undefined {
+  const schemeEnd = proxy.indexOf('://');
+  const authority = schemeEnd < 0 ? proxy : proxy.slice(schemeEnd + 3);
+  const at = authority.lastIndexOf('@');
+  if (at <= 0) return undefined;
+  const slash = authority.indexOf('/');
+  if (slash >= 0 && slash < at) return undefined;
+  return authority.slice(0, at);
+}
+
+/**
+ * Redact proxy credentials from free text (yt-dlp stderr tails, errors).
+ * Replaces the full configured URL with its redacted form plus any bare
+ * `userinfo@` echo, using literal matching so credential characters are never
+ * treated as a pattern. Without a proxy the text is returned unchanged.
+ */
+export function redactProxyCredentials(text: string, proxy?: string): string {
+  if (!proxy) return text;
+  let redacted = text.split(proxy).join(redactProxyUrl(proxy));
+  const userinfo = getProxyUserinfo(proxy);
+  if (userinfo) {
+    redacted = redacted.split(`${userinfo}@`).join('***@');
+  }
+  return redacted;
+}
+
 /** The rejection used when an abort wins: the signal reason, else a timeout. */
 function abortError(signal?: AbortSignal): Error {
   const reason = signal?.reason as unknown;
@@ -219,10 +268,12 @@ export class SongFilesService implements OnModuleInit {
     return !!this.configService.get<string>('TERMUX_PREFIX');
   }
 
-  private buildYtDlpArgs(url: string, tempFilePath: string): string[] {
-    const ytDlpCookiesPath =
-      this.configService.get<string>('YTDLP_COOKIES_PATH') ??
-      path.join(process.cwd(), 'cookies.txt');
+  private buildYtDlpArgs(
+    url: string,
+    tempFilePath: string,
+    stagedCookiesPath?: string,
+  ): string[] {
+    const proxy = this.configService.get<string>('YTDLP_PROXY');
     return [
       url,
       '-f',
@@ -244,12 +295,51 @@ export class SongFilesService implements OnModuleInit {
       'node',
       '--remote-components',
       'ejs:github',
-      ...(fs.existsSync(ytDlpCookiesPath)
-        ? ['--cookies', ytDlpCookiesPath]
-        : []),
+      // Only the staged copy is ever passed, never the raw source file.
+      ...(stagedCookiesPath ? ['--cookies', stagedCookiesPath] : []),
+      ...(proxy ? ['--proxy', proxy] : []),
       '-o',
       tempFilePath,
     ];
+  }
+
+  /**
+   * Copy the cookies file into the download's temp folder and return the copy.
+   * The copy is mode 0o600 so yt-dlp can write cookies back even when the
+   * source (e.g. a Render secret file) is read-only; it is removed with the
+   * folder. A missing or unreadable file never fails the download: staging
+   * returns undefined (no --cookies) and warns, without logging contents.
+   * Only an unset path with a missing default stays silent, as before.
+   */
+  private async stageCookiesCopy(
+    jobDir: string,
+  ): Promise<string | undefined> {
+    const configured = this.configService.get<string>('YTDLP_COOKIES_PATH');
+    const explicit = configured !== undefined && configured !== '';
+    const source = configured ?? getDefaultYtDlpCookiesPath();
+    const staged = path.join(jobDir, STAGED_COOKIES_FILENAME);
+    try {
+      await fs.copy(source, staged);
+    } catch (err: any) {
+      if (!explicit && (err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return undefined;
+      }
+      console.warn(
+        `yt-dlp cookies unavailable (${source}):`,
+        err?.message ?? err,
+      );
+      return undefined;
+    }
+    try {
+      await fs.chmod(staged, 0o600);
+    } catch (err: any) {
+      console.warn(
+        `yt-dlp cookies copy is not writable (${staged}):`,
+        err?.message ?? err,
+      );
+      return undefined;
+    }
+    return staged;
   }
 
   async onModuleInit() {
@@ -344,7 +434,8 @@ export class SongFilesService implements OnModuleInit {
     const tempFilePath = path.join(jobDir, 'audio');
     const finalPath = `${tempFilePath}.m4a`;
 
-    const ytDlpArgs = this.buildYtDlpArgs(url, tempFilePath);
+    const stagedCookiesPath = await this.stageCookiesCopy(jobDir);
+    const ytDlpArgs = this.buildYtDlpArgs(url, tempFilePath, stagedCookiesPath);
 
 
 
@@ -463,7 +554,8 @@ export class SongFilesService implements OnModuleInit {
    * FFmpeg children), then this still awaits the process close so the caller
    * resumes only after everything stopped. stdout is ignored so the download
    * can never block on a full pipe; only a tail of stderr is kept, and it is
-   * included in the failure message for the worker log.
+   * included in the failure message for the worker log. Proxy credentials are
+   * redacted from the tail before it reaches any log or error.
    */
   private async execYtDlp(
     args: string[],
@@ -509,7 +601,10 @@ export class SongFilesService implements OnModuleInit {
           }
           const outcome =
             code === null ? `signal ${closeSignal}` : `code ${code}`;
-          const tail = stderrTail.trim();
+          const tail = redactProxyCredentials(
+            stderrTail.trim(),
+            this.configService.get<string>('YTDLP_PROXY'),
+          );
           reject(
             new Error(
               tail

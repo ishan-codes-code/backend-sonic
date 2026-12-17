@@ -1,4 +1,5 @@
 import {
+  describeYtDlpAuthStatus,
   hasRestartRequiredChanges,
   waitForWorkerReadiness,
   WorkerRuntimeState,
@@ -100,4 +101,34 @@ describe('worker restart detection', () => {
       ),
     ).toBe(false);
   });
+});
+
+describe('yt-dlp auth status line', () => {
+  it.each([
+    {
+      cookies: true,
+      proxy: true,
+      expected: 'yt-dlp auth: cookies configured, proxy configured.',
+    },
+    {
+      cookies: true,
+      proxy: false,
+      expected: 'yt-dlp auth: cookies configured, proxy not configured.',
+    },
+    {
+      cookies: false,
+      proxy: true,
+      expected: 'yt-dlp auth: cookies not configured, proxy configured.',
+    },
+    {
+      cookies: false,
+      proxy: false,
+      expected: 'yt-dlp auth: cookies not configured, proxy not configured.',
+    },
+  ])(
+    'reports configured state without values (cookies=$cookies, proxy=$proxy)',
+    ({ cookies, proxy, expected }) => {
+      expect(describeYtDlpAuthStatus(cookies, proxy)).toBe(expected);
+    },
+  );
 });

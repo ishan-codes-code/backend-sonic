@@ -34,10 +34,23 @@ The API keys are `PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 `YOUTUBE_API_KEY_DEV`, `YOUTUBE_API_KEY_BACKUP`, `YOUTUBE_API_KEY_PROD`,
 `WORKER_URL`, `WORKER_SECRET`, `WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`,
 `API_CORS_ORIGIN`, `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, `R2_BUCKET`, `YTDLP_COOKIES_PATH`,
+`R2_SECRET_KEY`, `R2_BUCKET`, `YTDLP_COOKIES_PATH`, `YTDLP_PROXY`,
 `USE_WS_DB`, and `NODE_ENV`. Keys that are no longer recognized and are left
 in `data/config.json` or the environment are ignored when the config loads,
 so they do not block startup.
+
+`YTDLP_COOKIES_PATH` points at a Netscape-format cookies file used to
+authenticate yt-dlp downloads (this is what clears "Sign in to confirm
+you're not a bot" and HTTP 429 responses). Render secret files work: the file
+is copied into each download's temp folder because secret files may be
+read-only and yt-dlp writes cookies back, and the mode `0600` copy is removed
+with the folder. When unset, `<working directory>/cookies.txt` is used when
+present. A missing or unreadable explicitly-configured file only logs a
+warning (never the file contents) and the download proceeds without cookies.
+`YTDLP_PROXY` (optional) is passed to yt-dlp as `--proxy`; its credentials
+are redacted from every log and error, including the yt-dlp stderr tail. At
+worker start the log reports once whether cookies and proxy are configured,
+without values. Unset variables behave exactly as before (Termux).
 
 `STORAGE_MODE` is `"local"` or `"r2"`, settable through `POST /setup/config`
 or as an environment override like any other key. A missing or blank value

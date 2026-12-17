@@ -2,6 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  RUNTIME_CONFIG_KEYS,
+  SETUP_CONFIG_KEYS,
   ensureSetupToken,
   reloadRuntimeConfig,
   saveRuntimeConfig,
@@ -124,6 +126,32 @@ describe('runtime config persistence', () => {
       } finally {
         if (previousMode === undefined) delete process.env.STORAGE_MODE;
         else process.env.STORAGE_MODE = previousMode;
+        reloadRuntimeConfig({ readOnly: true });
+      }
+    });
+
+    it('handles YTDLP_PROXY like YTDLP_COOKIES_PATH', () => {
+      expect(RUNTIME_CONFIG_KEYS).toContain('YTDLP_COOKIES_PATH');
+      expect(RUNTIME_CONFIG_KEYS).toContain('YTDLP_PROXY');
+      expect(SETUP_CONFIG_KEYS).toContain('YTDLP_COOKIES_PATH');
+      expect(SETUP_CONFIG_KEYS).toContain('YTDLP_PROXY');
+
+      const previousProxy = process.env.YTDLP_PROXY;
+      delete process.env.YTDLP_PROXY;
+      try {
+        expect(reloadRuntimeConfig().YTDLP_PROXY).toBeUndefined();
+        saveRuntimeConfig({ YTDLP_PROXY: 'http://proxy.example.com:8080' });
+        expect(reloadRuntimeConfig().YTDLP_PROXY).toBe(
+          'http://proxy.example.com:8080',
+        );
+
+        process.env.YTDLP_PROXY = 'http://env-proxy.example.com:8080';
+        expect(reloadRuntimeConfig().YTDLP_PROXY).toBe(
+          'http://env-proxy.example.com:8080',
+        );
+      } finally {
+        if (previousProxy === undefined) delete process.env.YTDLP_PROXY;
+        else process.env.YTDLP_PROXY = previousProxy;
         reloadRuntimeConfig({ readOnly: true });
       }
     });

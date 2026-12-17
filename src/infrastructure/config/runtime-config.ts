@@ -56,6 +56,7 @@ const DEFAULTS: Record<string, string | undefined> = {
   YOUTUBE_API_KEY_PROD: undefined,
   CLOUDFLARE_ACCOUNT_ID: undefined,
   YTDLP_COOKIES_PATH: undefined,
+  YTDLP_PROXY: undefined,
   USE_WS_DB: undefined,
   NODE_ENV: undefined,
   TERMUX_PREFIX: undefined,
@@ -83,6 +84,15 @@ export function getRuntimeConfigPath(): string {
     process.cwd(),
     process.env.CONFIG_PATH || './data/config.json',
   );
+}
+
+/**
+ * Fallback cookies file when YTDLP_COOKIES_PATH is unset:
+ * `<working directory>/cookies.txt`. Shared by the downloader and the worker
+ * startup log so both agree on what "cookies configured" means.
+ */
+export function getDefaultYtDlpCookiesPath(): string {
+  return resolve(process.cwd(), 'cookies.txt');
 }
 
 function readConfigFile(configPath: string): Record<string, unknown> {
