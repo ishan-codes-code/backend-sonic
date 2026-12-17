@@ -1,5 +1,4 @@
 import { HttpStatus } from '@nestjs/common';
-import { of, throwError } from 'rxjs';
 import { localSongFileExists } from '../../infrastructure/storage/local-storage';
 import { SongStreamService } from './song-stream.service';
 import {
@@ -7,9 +6,9 @@ import {
   DOWNLOAD_FAILED_TIMEOUT,
   DOWNLOAD_FAILED_TOO_LONG,
   DOWNLOAD_FAILED_WRONG_AUDIO,
-  PENDING_JOB_EXPIRY_MS,
 } from './song-job.constants';
 import { SongJobsService } from './song-jobs.service';
+import { SongProcessorService } from './song-processor.service';
 
 jest.mock('../../infrastructure/storage/local-storage', () => ({
   localSongFileExists: jest.fn(),
@@ -63,20 +62,34 @@ function makeJobData(overrides: any = {}) {
 }
 
 function createService(overrides: any = {}) {
-  const httpService = {
-    post: jest.fn().mockReturnValue(of({ status: 202, data: {} })),
-    get: jest.fn(),
-    ...overrides.httpService,
+  const songFilesService = {
+    downloadAudio: jest.fn(),
+    deleteAudio: jest.fn(),
+    ...overrides.songFilesService,
   } as any;
-  const configService = {
-    get: (key: string) => {
-      if (key === 'WORKER_URL') return 'http://worker';
-      if (key === 'WORKER_SECRET') return 'secret';
-      if (key === 'API_CALLBACK_URL') return 'http://api/song/worker-callback';
-      return undefined;
-    },
-    ...overrides.configService,
+  const processorCatalog = {
+    findByYoutubeId: jest.fn(),
+    findById: jest.fn(),
+    create: jest.fn(),
+    updateR2Key: jest.fn(),
+    replaceAudio: jest.fn(),
+    countByR2Key: jest.fn().mockResolvedValue(0),
+    ...overrides.processorCatalog,
   } as any;
+  const processorStream = {
+    songFileExists: jest.fn(),
+    ...overrides.processorStream,
+  } as any;
+  const artistService = {
+    linkArtistsToSong: jest.fn(),
+    ...overrides.artistService,
+  } as any;
+  const processor = new SongProcessorService(
+    songFilesService,
+    processorCatalog,
+    processorStream,
+    artistService,
+  );
   const songCatalogService = {
     findByYoutubeId: jest.fn(),
     ...overrides.songCatalogService,
@@ -86,12 +99,58 @@ function createService(overrides: any = {}) {
   };
 
   const service = new SongJobsService(
-    httpService,
-    configService,
+    processor,
     songCatalogService,
     songStreamService,
   );
-  return { service, httpService, songCatalogService, songStreamService };
+  return {
+    service,
+    processor,
+    songFilesService,
+    processorCatalog,
+    processorStream,
+    artistService,
+    songCatalogService,
+    songStreamService,
+  };
+}
+
+/** Seed one queue entry directly, starting no background execution. */
+function queueJob(
+  processor: SongProcessorService,
+  data: any,
+  status: 'active' | 'waiting' = 'active',
+) {
+  (processor as any).queue.push({
+    data,
+    status,
+    ...(status === 'active' ? { startedAt: Date.now() } : {}),
+  });
+}
+
+/** Seed a processor failure directly, as a finished job would leave it. */
+function failJob(
+  processor: SongProcessorService,
+  youtubeId: string,
+  message: string = DOWNLOAD_FAILED_GENERAL,
+) {
+  (processor as any).failedJobs.add(youtubeId);
+  (processor as any).failedMessages.set(youtubeId, message);
+}
+
+/**
+ * Make background execution exit quietly: every job finds its file already
+ * stored, so nothing downloads and nothing fails.
+ */
+function quietBackgroundJobs(deps: {
+  processorCatalog: any;
+  processorStream: any;
+}) {
+  deps.processorCatalog.findByYoutubeId.mockResolvedValue(makeSong());
+  deps.processorCatalog.findById.mockImplementation(async (id: string) =>
+    makeSong({ id, youtubeId: 'newvideo123', r2Key: 'songs/newvideo123.m4a' }),
+  );
+  deps.processorStream.songFileExists.mockResolvedValue(true);
 }
 
 describe('SongJobsService.getJobStatus storage check', () => {
@@ -107,7 +166,14 @@ describe('SongJobsService.getJobStatus storage check', () => {
   });
 
   it('starts a job and returns active when the storage file is missing', async () => {
-    const { service, songCatalogService, songStreamService } = createService();
+    const {
+      service,
+      songCatalogService,
+      songStreamService,
+      processorCatalog,
+      processorStream,
+    } = createService();
+    quietBackgroundJobs({ processorCatalog, processorStream });
     songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
     songStreamService.songFileExists.mockResolvedValue(false);
     const spy = jest.spyOn(service, 'createProcessJob');
@@ -135,9 +201,11 @@ describe('SongJobsService.getJobStatus storage check', () => {
   it('local mode: missing disk file starts a job and makes no R2 calls', async () => {
     (localSongFileExists as jest.Mock).mockReturnValue(false);
     const { stream, r2Service } = localStreamService();
-    const { service, songCatalogService } = createService({
-      songStreamService: stream,
-    });
+    const { service, songCatalogService, processorCatalog, processorStream } =
+      createService({
+        songStreamService: stream,
+      });
+    quietBackgroundJobs({ processorCatalog, processorStream });
     songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
     const spy = jest.spyOn(service, 'createProcessJob');
 
@@ -152,11 +220,9 @@ describe('SongJobsService.getJobStatus storage check', () => {
   });
 
   it('polling a failed job stays failed without a storage check or retry', async () => {
-    const { service, songStreamService } = createService();
+    const { service, processor, songStreamService } = createService();
     const createSpy = jest.spyOn(service, 'createProcessJob');
-    // Simulate a failed job: register pending then fail via callback.
-    (service as any).pendingJobs.set('yt123', { youtubeId: 'yt123' });
-    service.handleWorkerCallback({ youtubeId: 'yt123', status: 'failed', error: 'boom' } as any);
+    failJob(processor, 'yt123');
 
     const first = await service.getJobStatus('yt123');
     const second = await service.getJobStatus('yt123');
@@ -174,220 +240,139 @@ describe('SongJobsService.getJobStatus storage check', () => {
     expect(songStreamService.songFileExists).not.toHaveBeenCalled();
     expect(createSpy).not.toHaveBeenCalled();
   });
+
+  it('a job that left the queue with the file present returns completed', async () => {
+    const { service, processor, songCatalogService, songStreamService } =
+      createService();
+    // A finished job leaves no queue entry and no failure behind.
+    expect((processor as any).queue).toHaveLength(0);
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.getJobStatus('yt123');
+
+    expect(res.status).toBe('completed');
+    expect(res.song.youtubeId).toBe('yt123');
+  });
+
+  it('a finished replace job resolves the swapped row as completed', async () => {
+    const { service, songCatalogService, songStreamService } = createService();
+    songCatalogService.findByYoutubeId.mockResolvedValue(
+      makeSong({ youtubeId: 'newvideo123', r2Key: 'songs/newvideo123.m4a' }),
+    );
+    songStreamService.songFileExists.mockResolvedValue(true);
+
+    const res = await service.getJobStatus('newvideo123');
+
+    expect(res.status).toBe('completed');
+    expect(res.song.youtubeId).toBe('newvideo123');
+  });
 });
 
 describe('SongJobsService retry', () => {
-  it('clearFailure keeps a healthy busy entry', async () => {
-    const { service } = createService();
-    const data = makeJobData();
-    (service as any).busyJobs.set('yt123', {
-      data,
-      retryAfter: 15,
-      expiresAt: Date.now() + 15000,
-      workerFetchStatus: false,
-    });
+  it('clearFailure keeps a healthy queued entry', async () => {
+    const { service, processor } = createService();
+    queueJob(processor, makeJobData(), 'waiting');
 
     service.clearFailure('yt123');
 
-    expect((service as any).busyJobs.has('yt123')).toBe(true);
+    expect(processor.getQueuedJobData('yt123')).toBeDefined();
+    expect(service.isDownloading('yt123')).toBe(true);
   });
 
-  it('replay of a waiting song does not POST it to the worker again', async () => {
-    const { service, httpService } = createService();
-    const data = makeJobData();
-    (service as any).busyJobs.set('yt123', {
-      data,
-      retryAfter: 15,
-      expiresAt: Date.now() + 15000,
-      workerFetchStatus: false,
-    });
+  it('replay of a waiting song does not queue it again', async () => {
+    const { service, processor, songFilesService } = createService();
+    queueJob(processor, makeJobData(), 'waiting');
 
     // Same order as a play/playlist retry path: clear then create.
     service.clearFailure('yt123');
-    const res = await service.createProcessJob(data);
+    const res = await service.createProcessJob(makeJobData());
 
     expect(res).toEqual({ youtubeId: 'yt123' });
-    expect(httpService.post).not.toHaveBeenCalled();
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
     // Still waiting afterwards.
-    expect((service as any).busyJobs.has('yt123')).toBe(true);
+    expect((processor as any).queue).toHaveLength(1);
+    expect(service.isDownloading('yt123')).toBe(true);
   });
 
   it('clearFailure lets a new play retry a previously failed video', async () => {
-    const { service } = createService();
-    (service as any).failedJobsById.add('yt123');
+    const { service, processor, processorCatalog, processorStream } =
+      createService();
+    quietBackgroundJobs({ processorCatalog, processorStream });
+    failJob(processor, 'yt123');
 
-    await expect(service.triggerWorker(makeJobData())).rejects.toMatchObject({
-      status: HttpStatus.BAD_REQUEST,
-    });
+    await expect(service.createProcessJob(makeJobData())).rejects.toMatchObject(
+      {
+        status: HttpStatus.BAD_REQUEST,
+      },
+    );
 
     service.clearFailure('yt123');
 
-    const res = await service.triggerWorker(makeJobData());
+    const res = await service.createProcessJob(makeJobData());
     expect(res).toEqual({ youtubeId: 'yt123' });
   });
 
-  it('does not create duplicate jobs for pending or busy videos', async () => {
-    const { service, httpService } = createService();
-    const data = makeJobData();
+  it('does not start duplicate execution for active or waiting videos', async () => {
+    const { service, processor, songFilesService } = createService();
+    queueJob(processor, makeJobData(), 'active');
+    queueJob(processor, makeJobData({ youtubeId: 'other1' }), 'waiting');
 
-    await service.createProcessJob(data);
-    await service.createProcessJob(data);
-    expect(httpService.post).toHaveBeenCalledTimes(1);
+    await service.createProcessJob(makeJobData());
+    await service.createProcessJob(makeJobData({ youtubeId: 'other1' }));
 
-    (service as any).pendingJobs.delete('yt123');
-    (service as any).busyJobs.set('yt123', {
-      data,
-      retryAfter: 15,
-      expiresAt: Date.now() + 15000,
-      workerFetchStatus: false,
-    });
-    await service.createProcessJob(data);
-    expect(httpService.post).toHaveBeenCalledTimes(1);
+    expect((processor as any).queue).toHaveLength(2);
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 });
 
-describe('SongJobsService stuck-job expiry', () => {
-  function expirePending(service: any, youtubeId = 'yt123') {
-    service.pendingJobsAt.set(
-      youtubeId,
-      Date.now() - PENDING_JOB_EXPIRY_MS - 1000,
-    );
-  }
+describe('SongJobsService waiting jobs never expire', () => {
+  it('a waiting job reports busy with a retry hint and stays queued', async () => {
+    const { service, processor } = createService();
+    queueJob(processor, makeJobData({ youtubeId: 'a' }), 'active');
+    queueJob(processor, makeJobData({ youtubeId: 'w' }), 'waiting');
 
-  function expiredBusyEntry(data: any) {
-    return {
-      data,
-      retryAfter: 15,
-      expiresAt: Date.now() - 1000,
-      workerFetchStatus: false,
-    };
-  }
-
-  it('expired pending job with the file present returns completed', async () => {
-    const { service, songCatalogService, songStreamService, httpService } =
-      createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    expirePending(service);
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    songStreamService.songFileExists.mockResolvedValue(true);
-
-    const res = await service.getJobStatus('yt123');
-
-    expect(res.status).toBe('completed');
-    expect(res.song.youtubeId).toBe('yt123');
-    expect((service as any).pendingJobs.has('yt123')).toBe(false);
-    expect(httpService.post).not.toHaveBeenCalled();
-  });
-
-  it('expired pending job with the file missing fails without starting a download', async () => {
-    const { service, songCatalogService, songStreamService } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    expirePending(service);
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    songStreamService.songFileExists.mockResolvedValue(false);
-    const spy = jest.spyOn(service, 'createProcessJob');
-
-    const res = await service.getJobStatus('yt123');
+    const res = await service.getJobStatus('w');
 
     expect(res).toEqual({
-      status: 'failed',
+      status: 'busy',
+      retryAfter: expect.any(Number),
       song: null,
-      message: DOWNLOAD_FAILED_TIMEOUT,
     });
-    expect(spy).not.toHaveBeenCalled();
-    expect(await service.getJobStatus('yt123')).toEqual(res);
+    expect(res.retryAfter).toBeGreaterThan(0);
+    expect(processor.getQueuedJobData('w')).toBeDefined();
+    expect((processor as any).failedJobs.has('w')).toBe(false);
   });
 
-  it('expired pending job without a row fails without a storage check', async () => {
-    const { service, songCatalogService, songStreamService } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    expirePending(service);
-    songCatalogService.findByYoutubeId.mockResolvedValue(null);
+  it('an old waiting job still reports busy instead of expiring as failed', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, processor } = createService();
+      queueJob(processor, makeJobData({ youtubeId: 'a' }), 'active');
+      queueJob(processor, makeJobData({ youtubeId: 'w' }), 'waiting');
 
-    const res = await service.getJobStatus('yt123');
+      // Far past any timeout: waiting jobs have no deadline.
+      await jest.advanceTimersByTimeAsync(30 * 60 * 1000);
 
-    expect(res).toEqual({
-      status: 'failed',
-      song: null,
-      message: DOWNLOAD_FAILED_TIMEOUT,
-    });
-    expect(songStreamService.songFileExists).not.toHaveBeenCalled();
+      const res = await service.getJobStatus('w');
+
+      expect(res.status).toBe('busy');
+      expect(service.isDownloading('w')).toBe(true);
+      expect((processor as any).failedJobs.has('w')).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
-  it('expired pending job keeps pending state when the storage check fails', async () => {
-    const { service, songCatalogService, songStreamService } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    expirePending(service);
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    songStreamService.songFileExists.mockRejectedValue(new Error('net down'));
+  it('a new request merges with a queued job instead of starting another', async () => {
+    const { service, processor, songFilesService } = createService();
+    queueJob(processor, makeJobData(), 'active');
 
-    const err = await service.getJobStatus('yt123').catch((e) => e);
-
-    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
-    expect((service as any).pendingJobs.has('yt123')).toBe(true);
-    expect((service as any).failedJobsById.has('yt123')).toBe(false);
-  });
-
-  it('busy job whose worker returns not_found resolves from storage (file present)', async () => {
-    const { service, httpService, songCatalogService, songStreamService } =
-      createService();
-    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
-    httpService.get.mockReturnValue(of({ data: { status: 'not_found' } }));
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    songStreamService.songFileExists.mockResolvedValue(true);
-
-    const res = await service.getJobStatus('yt123');
-
-    expect(res.status).toBe('completed');
-    expect(res.song.youtubeId).toBe('yt123');
-    expect((service as any).busyJobs.has('yt123')).toBe(false);
-  });
-
-  it('busy job whose worker returns not_found fails when the file is missing', async () => {
-    const { service, httpService, songCatalogService, songStreamService } =
-      createService();
-    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
-    httpService.get.mockReturnValue(of({ data: { status: 'not_found' } }));
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    songStreamService.songFileExists.mockResolvedValue(false);
-
-    const res = await service.getJobStatus('yt123');
-
-    expect(res).toEqual({
-      status: 'failed',
-      song: null,
-      message: DOWNLOAD_FAILED_GENERAL,
-    });
-    expect(httpService.post).not.toHaveBeenCalled();
-  });
-
-  it('busy not_found keeps the job open when the storage check fails', async () => {
-    const { service, httpService, songCatalogService, songStreamService } =
-      createService();
-    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
-    httpService.get.mockReturnValue(of({ data: { status: 'not_found' } }));
-    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
-    songStreamService.songFileExists.mockRejectedValue(new Error('net down'));
-
-    const err = await service.getJobStatus('yt123').catch((e) => e);
-
-    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
-    expect((service as any).failedJobsById.has('yt123')).toBe(false);
-    expect((service as any).busyJobs.has('yt123')).toBe(true);
-  });
-
-  it('a new request retries an expired job', async () => {
-    const { service, httpService } = createService();
-    const data = makeJobData();
-    (service as any).pendingJobs.set('yt123', data);
-    expirePending(service);
-
-    const res = await service.createProcessJob(data);
+    const res = await service.createProcessJob(makeJobData());
 
     expect(res).toEqual({ youtubeId: 'yt123' });
-    expect(httpService.post).toHaveBeenCalledTimes(1);
-    const enteredAt = (service as any).pendingJobsAt.get('yt123');
-    expect(Date.now() - enteredAt).toBeLessThan(5000);
+    expect((processor as any).queue).toHaveLength(1);
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
     expect(service.isDownloading('yt123')).toBe(true);
     expect(await service.getJobStatus('yt123')).toEqual({
       status: 'active',
@@ -395,55 +380,40 @@ describe('SongJobsService stuck-job expiry', () => {
     });
   });
 
-  it('isDownloading is false for an expired pending job and stays read-only', () => {
-    const { service } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    expirePending(service);
+  it('isDownloading is true for active and waiting jobs and stays read-only', () => {
+    const { service, processor } = createService();
+    queueJob(processor, makeJobData({ youtubeId: 'a' }), 'active');
+    queueJob(processor, makeJobData({ youtubeId: 'w' }), 'waiting');
+    const before = JSON.stringify((processor as any).queue);
 
-    expect(service.isDownloading('yt123')).toBe(false);
-    expect((service as any).pendingJobs.has('yt123')).toBe(true);
-    expect((service as any).failedJobsById.has('yt123')).toBe(false);
+    expect(service.isDownloading('a')).toBe(true);
+    expect(service.isDownloading('w')).toBe(true);
+    expect(service.isDownloading('other1')).toBe(false);
+
+    expect(JSON.stringify((processor as any).queue)).toBe(before);
+    expect((processor as any).failedJobs.size).toBe(0);
   });
 
-  it('records the entry time when a busy job moves back to active', async () => {
-    const { service, httpService } = createService();
-    (service as any).busyJobs.set('yt123', expiredBusyEntry(makeJobData()));
-    httpService.get.mockReturnValue(of({ data: { status: 'active' } }));
+  it('a storage check failure marks nothing and queues nothing', async () => {
+    const { service, processor, songCatalogService, songStreamService } =
+      createService();
+    songCatalogService.findByYoutubeId.mockResolvedValue(makeSong());
+    songStreamService.songFileExists.mockRejectedValue(new Error('net down'));
+    const spy = jest.spyOn(service, 'createProcessJob');
 
-    const res = await service.getJobStatus('yt123');
+    const err = await service.getJobStatus('yt123').catch((e) => e);
 
-    expect(res).toEqual({ status: 'active', song: null });
-    const enteredAt = (service as any).pendingJobsAt.get('yt123');
-    expect(Date.now() - enteredAt).toBeLessThan(5000);
-    expect(service.isDownloading('yt123')).toBe(true);
+    expect(err.status).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(spy).not.toHaveBeenCalled();
+    expect((processor as any).queue).toHaveLength(0);
+    expect((processor as any).failedJobs.has('yt123')).toBe(false);
   });
 });
 
 describe('SongJobsService safe failure messages', () => {
-  it('replaces a raw callback error with the general message', async () => {
-    const { service } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    service.handleWorkerCallback({
-      youtubeId: 'yt123',
-      status: 'failed',
-      error: 'Error: ENOENT /tmp/audio-123.m4a\n    at downloadAudio',
-    } as any);
-
-    expect(await service.getJobStatus('yt123')).toEqual({
-      status: 'failed',
-      song: null,
-      message: DOWNLOAD_FAILED_GENERAL,
-    });
-  });
-
-  it('keeps safe callback messages', async () => {
-    const { service } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    service.handleWorkerCallback({
-      youtubeId: 'yt123',
-      status: 'failed',
-      error: DOWNLOAD_FAILED_TOO_LONG,
-    } as any);
+  it('returns the stored safe message for a failed job', async () => {
+    const { service, processor } = createService();
+    failJob(processor, 'yt123', DOWNLOAD_FAILED_TOO_LONG);
 
     expect(await service.getJobStatus('yt123')).toEqual({
       status: 'failed',
@@ -452,60 +422,35 @@ describe('SongJobsService safe failure messages', () => {
     });
   });
 
-  it('clears the message when the failure is cleared for a retry', async () => {
-    const { service } = createService();
-    (service as any).pendingJobs.set('yt123', makeJobData());
-    service.handleWorkerCallback({
-      youtubeId: 'yt123',
+  it('keeps the timeout message', async () => {
+    const { service, processor } = createService();
+    failJob(processor, 'yt123', DOWNLOAD_FAILED_TIMEOUT);
+
+    expect(await service.getJobStatus('yt123')).toEqual({
       status: 'failed',
-      error: DOWNLOAD_FAILED_TIMEOUT,
-    } as any);
-    expect((service as any).failedMessages.get('yt123')).toBe(
+      song: null,
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+  });
+
+  it('clears the message when the failure is cleared for a retry', async () => {
+    const { service, processor } = createService();
+    failJob(processor, 'yt123', DOWNLOAD_FAILED_TIMEOUT);
+    expect((processor as any).failedMessages.get('yt123')).toBe(
       DOWNLOAD_FAILED_TIMEOUT,
     );
 
     service.clearFailure('yt123');
 
-    expect((service as any).failedMessages.has('yt123')).toBe(false);
-  });
-
-  it('sanitizes the worker busy-poll failed message', async () => {
-    const { service, httpService } = createService();
-    (service as any).busyJobs.set('yt123', {
-      data: makeJobData(),
-      retryAfter: 15,
-      expiresAt: Date.now() - 1000,
-      workerFetchStatus: false,
-    });
-    httpService.get.mockReturnValue(
-      of({ data: { status: 'failed', message: 'ffmpeg: /tmp/audio.m4a: boom' } }),
-    );
-
-    const res = await service.getJobStatus('yt123');
-
-    expect(res).toEqual({
-      status: 'failed',
-      song: null,
-      message: DOWNLOAD_FAILED_GENERAL,
-    });
+    expect((processor as any).failedMessages.has('yt123')).toBe(false);
   });
 });
 
 describe('SongJobsService.getMismatchedIds', () => {
   it('returns only ids whose failure message is the wrong-audio message', async () => {
-    const { service } = createService();
-    (service as any).pendingJobs.set('bad1', { youtubeId: 'bad1' });
-    (service as any).pendingJobs.set('bad2', { youtubeId: 'bad2' });
-    service.handleWorkerCallback({
-      youtubeId: 'bad1',
-      status: 'failed',
-      error: DOWNLOAD_FAILED_WRONG_AUDIO,
-    } as any);
-    service.handleWorkerCallback({
-      youtubeId: 'bad2',
-      status: 'failed',
-      error: DOWNLOAD_FAILED_TOO_LONG,
-    } as any);
+    const { service, processor } = createService();
+    failJob(processor, 'bad1', DOWNLOAD_FAILED_WRONG_AUDIO);
+    failJob(processor, 'bad2', DOWNLOAD_FAILED_TOO_LONG);
 
     expect(service.getMismatchedIds()).toEqual(new Set(['bad1']));
   });
@@ -521,15 +466,16 @@ describe('SongJobsService.createReplaceJob', () => {
   const NEW_ID = 'newvideo123';
 
   it('builds a replace job from the stored row with no expected duration', async () => {
-    const { service, httpService } = createService();
+    const { service, processor, processorCatalog, processorStream } =
+      createService();
+    quietBackgroundJobs({ processorCatalog, processorStream });
     const song = makeSong();
 
     const res = await service.createReplaceJob(song, NEW_ID);
 
     expect(res).toEqual({ youtubeId: NEW_ID });
-    expect(httpService.post).toHaveBeenCalledTimes(1);
-    const payload = httpService.post.mock.calls[0][1];
-    expect(payload).toMatchObject({
+    const queued = processor.getQueuedJobData(NEW_ID);
+    expect(queued).toMatchObject({
       youtubeId: NEW_ID,
       trackName: 'Track',
       artistName: 'Artist',
@@ -537,37 +483,42 @@ describe('SongJobsService.createReplaceJob', () => {
       matchSource: 'user_correction',
       replaceSongId: 'song-id-1',
     });
-    expect(payload).not.toHaveProperty('sourceDuration');
-    expect(payload.webhookUrl).toBe('http://api/song/worker-callback');
+    expect(queued).not.toHaveProperty('sourceDuration');
+    expect(queued).not.toHaveProperty('webhookUrl');
   });
 
   it('clears a previous failure for the new id before creating the job', async () => {
-    const { service, httpService } = createService();
-    (service as any).failedJobsById.add(NEW_ID);
-    (service as any).failedMessages.set(NEW_ID, DOWNLOAD_FAILED_GENERAL);
+    const { service, processor, processorCatalog, processorStream } =
+      createService();
+    quietBackgroundJobs({ processorCatalog, processorStream });
+    failJob(processor, NEW_ID);
 
     const res = await service.createReplaceJob(makeSong(), NEW_ID);
 
     expect(res).toEqual({ youtubeId: NEW_ID });
-    expect(httpService.post).toHaveBeenCalledTimes(1);
-    expect((service as any).failedJobsById.has(NEW_ID)).toBe(false);
+    expect((processor as any).failedJobs.has(NEW_ID)).toBe(false);
+    expect(processor.getQueuedJobData(NEW_ID)).toBeDefined();
   });
 
-  it('returns the same job id for a pending job without re-POSTing', async () => {
-    const { service, httpService } = createService();
-    await service.createReplaceJob(makeSong(), NEW_ID);
-    httpService.post.mockClear();
+  it('returns the same job id for a queued job without re-queueing', async () => {
+    const { service, processor, songFilesService } = createService();
+    const data = {
+      ...makeJobData({ youtubeId: NEW_ID }),
+      matchSource: 'user_correction',
+      replaceSongId: 'song-id-1',
+    };
+    queueJob(processor, data, 'active');
 
     const res = await service.createReplaceJob(makeSong(), NEW_ID);
 
     expect(res).toEqual({ youtubeId: NEW_ID });
-    expect(httpService.post).not.toHaveBeenCalled();
+    expect((processor as any).queue).toHaveLength(1);
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 
   it('rejects with 409 when a normal job already holds the new id', async () => {
-    const { service, httpService } = createService();
-    await service.createProcessJob(makeJobData({ youtubeId: NEW_ID }));
-    httpService.post.mockClear();
+    const { service, processor, songFilesService } = createService();
+    queueJob(processor, makeJobData({ youtubeId: NEW_ID }), 'active');
 
     const err = await service
       .createReplaceJob(makeSong(), NEW_ID)
@@ -577,42 +528,42 @@ describe('SongJobsService.createReplaceJob', () => {
     expect(err.getResponse()).toEqual({
       message: 'This video is already being downloaded by another job.',
     });
-    expect(httpService.post).not.toHaveBeenCalled();
+    expect((processor as any).queue).toHaveLength(1);
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 
   it("rejects with 409 when another song's replace already holds the new id", async () => {
-    const { service, httpService } = createService();
-    await service.createReplaceJob(makeSong({ id: 'song-other' }), NEW_ID);
-    httpService.post.mockClear();
+    const { service, processor, songFilesService } = createService();
+    queueJob(
+      processor,
+      {
+        ...makeJobData({ youtubeId: NEW_ID }),
+        matchSource: 'user_correction',
+        replaceSongId: 'song-other',
+      },
+      'active',
+    );
 
     const err = await service
       .createReplaceJob(makeSong({ id: 'song-id-1' }), NEW_ID)
       .catch((e) => e);
 
     expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
-    expect(httpService.post).not.toHaveBeenCalled();
+    expect((processor as any).queue).toHaveLength(1);
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 
-  it('rejects with 409 when a busy job of another operation holds the new id', async () => {
-    const { service, httpService } = createService({
-      httpService: {
-        post: jest.fn().mockReturnValue(
-          throwError(() => ({
-            response: { status: 429, data: { retryAfter: 15 } },
-          })),
-        ),
-      },
-    });
-    await service.createProcessJob(makeJobData({ youtubeId: NEW_ID }));
-    // Let the 429 handler move the job from pending to busy.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    httpService.post.mockClear();
+  it('rejects with 409 when a waiting job of another operation holds the new id', async () => {
+    const { service, processor, songFilesService } = createService();
+    queueJob(processor, makeJobData({ youtubeId: 'a' }), 'active');
+    queueJob(processor, makeJobData({ youtubeId: NEW_ID }), 'waiting');
 
     const err = await service
       .createReplaceJob(makeSong(), NEW_ID)
       .catch((e) => e);
 
     expect(err.getStatus()).toBe(HttpStatus.CONFLICT);
-    expect(httpService.post).not.toHaveBeenCalled();
+    expect((processor as any).queue).toHaveLength(2);
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 });

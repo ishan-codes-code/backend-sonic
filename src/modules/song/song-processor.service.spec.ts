@@ -1,18 +1,18 @@
 import { HttpStatus } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
-import { localSongFileExists } from '../../../infrastructure/storage/local-storage';
-import { SongStreamService } from '../../../modules/song/song-stream.service';
+import { localSongFileExists } from '../../infrastructure/storage/local-storage';
+import { SongStreamService } from './song-stream.service';
 import {
   DOWNLOAD_FAILED_GENERAL,
   DOWNLOAD_FAILED_TIMEOUT,
   DOWNLOAD_FAILED_UNAVAILABLE,
-} from '../../../modules/song/song-job.constants';
+} from './song-job.constants';
 import {
   isUniqueViolation,
   SongProcessorService,
 } from './song-processor.service';
 
-jest.mock('../../../infrastructure/storage/local-storage', () => ({
+jest.mock('../../infrastructure/storage/local-storage', () => ({
   localSongFileExists: jest.fn(),
   parseLocalR2Key: jest.fn(),
 }));
@@ -58,8 +58,6 @@ function createService(deps: {
     songCatalogService as any,
     songStreamService as any,
     artistService as any,
-    {} as any,
-    {} as any,
   );
   return {
     service,
@@ -290,7 +288,7 @@ describe('SongProcessorService local mode', () => {
 });
 
 describe('SongProcessorService retry after failure', () => {
-  it('GET status reports failed until a new POST clears it and queues again', async () => {
+  it('status reports failed until a new job request clears it and queues again', async () => {
     const { service } = createService({
       // Keep the background job quiet: file already exists so it exits early.
       findByYoutubeId: jest.fn().mockResolvedValue({

@@ -4,7 +4,6 @@ import {
   API_DATABASE_HEALTH_TIMEOUT_MS,
   HealthController,
 } from './health.controller';
-import { WORKER_DATABASE_HEALTH_TIMEOUT_MS } from '../worker/worker-health.controller';
 
 const DATABASE_URL = 'postgresql://user:s3cret@db.host:5432/db';
 
@@ -21,14 +20,12 @@ function createController(
 }
 
 describe('health database timeouts', () => {
-  it('uses the same 6000ms probe budget in the API and worker', () => {
+  it('uses a 6000ms probe budget', () => {
     expect(API_DATABASE_HEALTH_TIMEOUT_MS).toBe(6000);
-    expect(WORKER_DATABASE_HEALTH_TIMEOUT_MS).toBe(6000);
   });
 
   it('stays below the 8s app polling budget', () => {
     expect(API_DATABASE_HEALTH_TIMEOUT_MS).toBeLessThan(8000);
-    expect(WORKER_DATABASE_HEALTH_TIMEOUT_MS).toBeLessThan(8000);
   });
 });
 

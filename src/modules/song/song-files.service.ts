@@ -33,13 +33,13 @@ const ffmpegStatic = require('ffmpeg-static');
 const MAX_SONG_DURATION_SECONDS = 600;
 const MIN_SONG_DURATION_SECONDS = 30;
 
-/** Only a tail of yt-dlp stderr is kept, for the worker log and failures. */
+/** Only a tail of yt-dlp stderr is kept, for the service log and failures. */
 const MAX_YTDLP_STDERR_TAIL = 8192;
 
 /**
  * App-specific parent for per-download temp folders: `<os.tmpdir()>/sonic-downloads/`.
  * Every download gets its own folder inside it; stale folders from crashed
- * jobs are removed on worker startup. Nothing outside this parent is touched.
+ * jobs are removed on service startup. Nothing outside this parent is touched.
  */
 export const DOWNLOAD_TEMP_PARENT_NAME = 'sonic-downloads';
 
@@ -322,7 +322,7 @@ export class SongFilesService implements OnModuleInit {
    * The copy is mode 0o600 so yt-dlp can write cookies back even when the
    * source (e.g. a Render secret file) is read-only; it is removed with the
    * folder. copyFile follows symlinks, so a symlinked source becomes a real
-   * file the worker owns instead of a link back to the source. A missing or
+   * file the service owns instead of a link back to the source. A missing or
    * unreadable file never fails the download: staging returns undefined (no
    * --cookies) and warns, without logging contents. Only an unset path with a
    * missing default stays silent, as before.
@@ -379,11 +379,21 @@ export class SongFilesService implements OnModuleInit {
 
     if (!fs.existsSync(binaryPath)) {
       console.log('Downloading yt-dlp binary...');
-      await YTDlpWrap.downloadFromGithub(binaryPath);
-      if (!isWindows) {
-        fs.chmodSync(binaryPath, '755');
+      try {
+        await YTDlpWrap.downloadFromGithub(binaryPath);
+        if (!isWindows) {
+          fs.chmodSync(binaryPath, '755');
+        }
+        console.log('yt-dlp downloaded successfully.');
+      } catch (err) {
+        // A failed boot download must not stop the API from starting:
+        // downloads fail with a safe message until yt-dlp is available.
+        console.warn(
+          'yt-dlp is not available; downloads will fail until it is installed:',
+          err instanceof Error ? err.message : err,
+        );
+        return;
       }
-      console.log('yt-dlp downloaded successfully.');
     }
 
     this.ytDlpWrap = new YTDlpWrap(binaryPath);
@@ -570,7 +580,7 @@ export class SongFilesService implements OnModuleInit {
    * FFmpeg children), then this still awaits the process close so the caller
    * resumes only after everything stopped. stdout is ignored so the download
    * can never block on a full pipe; only a tail of stderr is kept, and it is
-   * included in the failure message for the worker log. Proxy credentials are
+   * included in the failure message for the service log. Proxy credentials are
    * redacted from the tail before it reaches any log or error.
    */
   private async execYtDlp(
@@ -578,6 +588,11 @@ export class SongFilesService implements OnModuleInit {
     signal?: AbortSignal,
   ): Promise<void> {
     signal?.throwIfAborted();
+    if (!this.ytDlpWrap) {
+      throw new Error(
+        'yt-dlp binary is not available. Install yt-dlp and restart the API.',
+      );
+    }
     const child = spawn(this.ytDlpWrap.getBinaryPath(), args, {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'ignore', 'pipe'],

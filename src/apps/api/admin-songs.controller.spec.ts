@@ -13,9 +13,9 @@ import { AdminSongsController } from './admin-songs.controller';
 import { AdminSongsService } from './admin-songs.service';
 import { ApiModule } from './api.module';
 import { SetupModule } from './setup.module';
-import { WorkerModule } from '../worker/worker.module';
 import { SongsModule } from '../../modules/song/songs.module';
 import { SongJobsService } from '../../modules/song/song-jobs.service';
+import { SongProcessorService } from '../../modules/song/song-processor.service';
 import { AdminGuard } from '../../infrastructure/common/guards/admin.guard';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
 
@@ -48,15 +48,14 @@ function jobsMock(downloading = false) {
 }
 
 function realJobsService() {
-  const httpService = { post: jest.fn(), get: jest.fn() } as any;
-  const cfg = {
-    get: (key: string) => {
-      if (key === 'WORKER_URL') return 'http://worker';
-      if (key === 'WORKER_SECRET') return 'secret';
-      return undefined;
-    },
-  } as any;
-  return new SongJobsService(httpService, cfg, {} as any, {} as any);
+  const processor = new SongProcessorService(
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+  const service = new SongJobsService(processor, {} as any, {} as any);
+  return { service, processor };
 }
 
 function dbMock() {
@@ -116,7 +115,7 @@ describe('AdminSongsController route wiring', () => {
     expect(Reflect.getMetadata('path', AdminSongsController)).toBe('admin');
   });
 
-  it('is registered in ApiModule only, not SetupModule or the worker', () => {
+  it('is registered in ApiModule only, not SetupModule', () => {
     const apiControllers = Reflect.getMetadata(
       'controllers',
       ApiModule,
@@ -125,13 +124,8 @@ describe('AdminSongsController route wiring', () => {
       'controllers',
       SetupModule,
     ) as unknown[];
-    const workerControllers = Reflect.getMetadata(
-      'controllers',
-      WorkerModule,
-    ) as unknown[];
     expect(apiControllers).toContain(AdminSongsController);
     expect(setupControllers).not.toContain(AdminSongsController);
-    expect(workerControllers).not.toContain(AdminSongsController);
   });
 
   it('uses the shared SongJobsService instance via SongsModule import', () => {
@@ -695,43 +689,32 @@ describe('GET /admin/songs r2 mode', () => {
 });
 
 describe('SongJobsService.isDownloading', () => {
-  it('is true for pending and busy, false otherwise, without changing state', () => {
-    const service = realJobsService();
+  it('is true for active and waiting, false otherwise, without changing state', () => {
+    const { service, processor } = realJobsService();
     const data: any = {
-      youtubeId: 'pend1',
+      youtubeId: 'act1',
       trackName: 'T',
       artistName: 'A',
       youtubeTitle: 'T',
       normalizedTrackName: 't',
       normalizedArtistName: 'a',
     };
-    (service as any).pendingJobs.set('pend1', data);
-    const busyData: any = { ...data, youtubeId: 'busy1' };
-    const busyInfo = {
-      data: busyData,
-      retryAfter: 15,
-      expiresAt: Date.now() + 15000,
-      workerFetchStatus: false,
-    };
-    (service as any).busyJobs.set('busy1', busyInfo);
-    const before = JSON.stringify({
-      pending: [...(service as any).pendingJobs.keys()],
-      busy: [...(service as any).busyJobs.keys()],
-      expiresAt: busyInfo.expiresAt,
-      workerFetchStatus: busyInfo.workerFetchStatus,
+    (processor as any).queue.push({
+      data,
+      status: 'active',
+      startedAt: Date.now(),
     });
+    (processor as any).queue.push({
+      data: { ...data, youtubeId: 'wait1' },
+      status: 'waiting',
+    });
+    const before = JSON.stringify((processor as any).queue);
 
-    expect(service.isDownloading('pend1')).toBe(true);
-    expect(service.isDownloading('busy1')).toBe(true);
+    expect(service.isDownloading('act1')).toBe(true);
+    expect(service.isDownloading('wait1')).toBe(true);
     expect(service.isDownloading('other1')).toBe(false);
 
-    const after = JSON.stringify({
-      pending: [...(service as any).pendingJobs.keys()],
-      busy: [...(service as any).busyJobs.keys()],
-      expiresAt: busyInfo.expiresAt,
-      workerFetchStatus: busyInfo.workerFetchStatus,
-    });
-    expect(after).toBe(before);
+    expect(JSON.stringify((processor as any).queue)).toBe(before);
   });
 });
 
@@ -777,43 +760,45 @@ describe('DELETE /admin/songs/:youtubeId', () => {
     expect(readdirSync(dir)).toEqual(['keep1.m4a']);
   });
 
-  it('returns 409 while the song is pending without changing job state', async () => {
+  it('returns 409 while the song is active without changing job state', async () => {
     songsDir();
-    const jobs = realJobsService();
-    (jobs as any).pendingJobs.set('pend9', { youtubeId: 'pend9' } as any);
+    const { service: jobs, processor } = realJobsService();
+    const entry = {
+      data: { youtubeId: 'actv9' } as any,
+      status: 'active',
+      startedAt: Date.now(),
+    };
+    (processor as any).queue.push(entry);
     const r2 = r2ServiceMock();
     const db = dbMock();
     const { service } = makeService({ mode: 'local', r2, jobs, db });
 
-    const err = await service.deleteSong('pend9').catch((e: any) => e);
+    const err = await service.deleteSong('actv9').catch((e: any) => e);
 
     expect(err.status).toBe(409);
     expect(err.message).toBe('This song is downloading. Try again shortly.');
-    expect((jobs as any).pendingJobs.has('pend9')).toBe(true);
+    expect((processor as any).queue).toEqual([entry]);
     expect(r2.deleteFile).not.toHaveBeenCalled();
     expect(db._mocks.select).not.toHaveBeenCalled();
   });
 
-  it('returns 409 while the song is busy without changing job state', async () => {
+  it('returns 409 while the song is waiting without changing job state', async () => {
     songsDir();
-    const jobs = realJobsService();
-    const info = {
-      data: { youtubeId: 'busy9' } as any,
-      retryAfter: 15,
-      expiresAt: Date.now() + 15000,
-      workerFetchStatus: false,
+    const { service: jobs, processor } = realJobsService();
+    const entry = {
+      data: { youtubeId: 'wait9' } as any,
+      status: 'waiting',
     };
-    (jobs as any).busyJobs.set('busy9', info);
+    (processor as any).queue.push(entry);
     const r2 = r2ServiceMock();
     const db = dbMock();
     const { service } = makeService({ mode: 'r2', r2, jobs, db });
 
-    const err = await service.deleteSong('busy9').catch((e: any) => e);
+    const err = await service.deleteSong('wait9').catch((e: any) => e);
 
     expect(err.status).toBe(409);
     expect(err.message).toBe('This song is downloading. Try again shortly.');
-    expect((jobs as any).busyJobs.get('busy9')).toBe(info);
-    expect(info.workerFetchStatus).toBe(false);
+    expect((processor as any).queue).toEqual([entry]);
     expect(r2.deleteFile).not.toHaveBeenCalled();
   });
 

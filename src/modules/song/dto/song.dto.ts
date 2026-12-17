@@ -1,6 +1,5 @@
 import { Transform } from 'class-transformer';
 import {
-  IsEnum,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -115,17 +114,4 @@ export class CorrectSongDto {
   @IsNotEmpty()
   @MaxLength(300)
   url!: string;
-}
-
-export class WorkerCallbackDto {
-  @IsString()
-  @IsNotEmpty()
-  youtubeId!: string;
-
-  @IsEnum(['completed', 'failed'])
-  status!: 'completed' | 'failed';
-
-  @IsOptional()
-  @IsString()
-  error?: string;
 }

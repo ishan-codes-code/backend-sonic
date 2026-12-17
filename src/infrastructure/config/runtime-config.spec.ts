@@ -4,6 +4,7 @@ import { join } from 'path';
 import {
   RUNTIME_CONFIG_KEYS,
   SETUP_CONFIG_KEYS,
+  describeYtDlpAuthStatus,
   ensureSetupToken,
   reloadRuntimeConfig,
   saveRuntimeConfig,
@@ -14,16 +15,16 @@ describe('runtime config persistence', () => {
   let directory: string;
   let previousConfigPath: string | undefined;
   let previousPort: string | undefined;
-  let previousWorkerSecret: string | undefined;
+  let previousAccessSecret: string | undefined;
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'sonic-config-'));
     previousConfigPath = process.env.CONFIG_PATH;
     previousPort = process.env.PORT;
-    previousWorkerSecret = process.env.WORKER_SECRET;
+    previousAccessSecret = process.env.JWT_ACCESS_SECRET;
     process.env.CONFIG_PATH = join(directory, 'config.json');
     process.env.PORT = '3100';
-    process.env.WORKER_SECRET = 'worker-secret';
+    process.env.JWT_ACCESS_SECRET = 'access-secret';
     reloadRuntimeConfig({ readOnly: true });
   });
 
@@ -32,22 +33,56 @@ describe('runtime config persistence', () => {
     else process.env.CONFIG_PATH = previousConfigPath;
     if (previousPort === undefined) delete process.env.PORT;
     else process.env.PORT = previousPort;
-    if (previousWorkerSecret === undefined) delete process.env.WORKER_SECRET;
-    else process.env.WORKER_SECRET = previousWorkerSecret;
+    if (previousAccessSecret === undefined) delete process.env.JWT_ACCESS_SECRET;
+    else process.env.JWT_ACCESS_SECRET = previousAccessSecret;
     reloadRuntimeConfig({ readOnly: true });
     rmSync(directory, { recursive: true, force: true });
   });
 
   it('atomically writes mode 0600 and merges file values under env overrides', () => {
-    saveRuntimeConfig({ PORT: '3200', WORKER_SECRET: 'worker-secret' });
+    saveRuntimeConfig({ PORT: '3200', JWT_ACCESS_SECRET: 'access-secret' });
 
     expect(statSync(process.env.CONFIG_PATH!).mode & 0o777).toBe(0o600);
     expect(reloadRuntimeConfig().PORT).toBe('3100');
-    expect(reloadRuntimeConfig().WORKER_SECRET).toBe('worker-secret');
+    expect(reloadRuntimeConfig().JWT_ACCESS_SECRET).toBe('access-secret');
     expect(JSON.parse(readFileSync(process.env.CONFIG_PATH!, 'utf8'))).toEqual({
       PORT: '3200',
-      WORKER_SECRET: 'worker-secret',
+      JWT_ACCESS_SECRET: 'access-secret',
     });
+  });
+
+  it('ignores leftover download-worker keys from the environment and the file', () => {
+    const leftovers = {
+      WORKER_URL: 'http://localhost:3001',
+      WORKER_SECRET: 'old-secret',
+      WORKER_PORT: '3001',
+      WORKER_CORS_ORIGIN: 'http://localhost:3000',
+      API_CALLBACK_URL: 'http://localhost:3000/song/worker-callback',
+    };
+    for (const [key, value] of Object.entries(leftovers)) {
+      process.env[key] = value;
+    }
+    saveRuntimeConfig({ ...leftovers });
+    try {
+      const config = reloadRuntimeConfig({ readOnly: true });
+
+      for (const key of Object.keys(leftovers)) {
+        expect(config).not.toHaveProperty(key);
+      }
+      expect(RUNTIME_CONFIG_KEYS).not.toContain('WORKER_URL');
+      expect(RUNTIME_CONFIG_KEYS).not.toContain('WORKER_SECRET');
+      expect(RUNTIME_CONFIG_KEYS).not.toContain('WORKER_PORT');
+      expect(RUNTIME_CONFIG_KEYS).not.toContain('WORKER_CORS_ORIGIN');
+      expect(SETUP_CONFIG_KEYS).not.toContain('WORKER_URL');
+      expect(SETUP_CONFIG_KEYS).not.toContain('WORKER_SECRET');
+      expect(SETUP_CONFIG_KEYS).not.toContain('WORKER_PORT');
+      expect(SETUP_CONFIG_KEYS).not.toContain('WORKER_CORS_ORIGIN');
+    } finally {
+      for (const key of Object.keys(leftovers)) {
+        delete process.env[key];
+      }
+      reloadRuntimeConfig({ readOnly: true });
+    }
   });
 
   it('stores and checks only a hash of the setup token', () => {
@@ -171,4 +206,34 @@ describe('runtime config persistence', () => {
       );
     });
   });
+});
+
+describe('yt-dlp auth status line', () => {
+  it.each([
+    {
+      cookies: true,
+      proxy: true,
+      expected: 'yt-dlp auth: cookies configured, proxy configured.',
+    },
+    {
+      cookies: true,
+      proxy: false,
+      expected: 'yt-dlp auth: cookies configured, proxy not configured.',
+    },
+    {
+      cookies: false,
+      proxy: true,
+      expected: 'yt-dlp auth: cookies not configured, proxy configured.',
+    },
+    {
+      cookies: false,
+      proxy: false,
+      expected: 'yt-dlp auth: cookies not configured, proxy not configured.',
+    },
+  ])(
+    'reports configured state without values (cookies=$cookies, proxy=$proxy)',
+    ({ cookies, proxy, expected }) => {
+      expect(describeYtDlpAuthStatus(cookies, proxy)).toBe(expected);
+    },
+  );
 });

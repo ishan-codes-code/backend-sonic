@@ -1151,7 +1151,7 @@ describe('placeholder r2Key', () => {
   });
 
   it('is overwritten by updateR2Key when the real file is downloaded', async () => {
-    // The worker (song-processor) calls SongCatalogService.updateR2Key
+    // The song processor calls SongCatalogService.updateR2Key
     // after downloadAudio; that is the exact overwrite path for an
     // existing metadata-only row in both storage modes.
     const updateChain = makeChain([

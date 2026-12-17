@@ -1,21 +1,19 @@
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { HttpService } from '@nestjs/axios';
-import { ConfigService } from '@nestjs/config';
-import { lastValueFrom } from 'rxjs';
-import { SongCatalogService } from '../../../modules/song/song-catalog.service';
-import { SongFilesService } from '../../../modules/song/song-files.service';
-import { SongStreamService } from '../../../modules/song/song-stream.service';
-import { ProcessJobData } from '../../../modules/song/song-jobs.service';
-import { ArtistService } from '../../../modules/song/artist.service';
-import { splitArtists } from '../../../shared/utils/artist.utils';
+import { SongCatalogService } from './song-catalog.service';
+import { SongFilesService } from './song-files.service';
+import { SongStreamService } from './song-stream.service';
+import { ProcessJobData } from './song-jobs.service';
+import { ArtistService } from './artist.service';
+import { splitArtists } from '../../shared/utils/artist.utils';
 import {
   DOWNLOAD_FAILED_GENERAL,
   DOWNLOAD_FAILED_TIMEOUT,
+  DOWNLOAD_FAILED_WRONG_AUDIO,
   ESTIMATE_ACTIVE_JOB_MS,
   ESTIMATE_WAITING_JOB_MS,
   JOB_TIMEOUT_MS,
   classifyDownloadError,
-} from '../../../modules/song/song-job.constants';
+} from './song-job.constants';
 
 export interface QueueItem {
   data: ProcessJobData;
@@ -74,8 +72,6 @@ export class SongProcessorService {
     private readonly songCatalogService: SongCatalogService,
     private readonly songStreamService: SongStreamService,
     private readonly artistService: ArtistService,
-    private readonly httpService: HttpService,
-    private readonly configService: ConfigService,
   ) { }
 
   getRetryAfterForJob(youtubeId: string): number {
@@ -100,17 +96,46 @@ export class SongProcessorService {
     return Math.max(5, Math.min(600, totalRemainingSec));
   }
 
-  /** Clears a previous failure (and its message) so a new POST /process can retry. */
+  /** Clears a previous failure (and its message) so a new job request can retry. */
   clearFailure(youtubeId: string): void {
     this.failedJobs.delete(youtubeId);
     this.failedMessages.delete(youtubeId);
   }
 
+  /**
+   * Ids whose download proved to be the wrong audio. The resolver excludes
+   * these so a retry picks a different video instead of the same mismatch.
+   */
+  getMismatchedIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const youtubeId of this.failedJobs) {
+      if (this.failedMessages.get(youtubeId) === DOWNLOAD_FAILED_WRONG_AUDIO) {
+        ids.add(youtubeId);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * In-flight job data (active or waiting) for conflict checks. Undefined
+   * when the id is not queued. Read-only.
+   */
+  getQueuedJobData(youtubeId: string): ProcessJobData | undefined {
+    return this.queue.find((item) => item.data.youtubeId === youtubeId)?.data;
+  }
+
+  /** Data of the waiting jobs, in queue order, for metadata reuse. Read-only. */
+  getWaitingJobsData(): ProcessJobData[] {
+    return this.queue
+      .filter((item) => item.status === 'waiting')
+      .map((item) => item.data);
+  }
+
   async handle(data: ProcessJobData): Promise<{ status: 'active' | 'waiting'; retryAfter?: number }> {
     this.logger.log(`Received handle request for youtubeId=${data.youtubeId}`);
 
-    // A new POST /process always retries: clear any old failure first.
-    // GET /status still reports failed until this point.
+    // A new job request always retries: clear any old failure first.
+    // Status still reports failed until this point.
     this.clearFailure(data.youtubeId);
 
     const existing = this.queue.find((item) => item.data.youtubeId === data.youtubeId);
@@ -147,7 +172,7 @@ export class SongProcessorService {
       };
       this.queue.push(item);
       
-      // Execute asynchronously so the HTTP POST response returns immediately
+      // Execute asynchronously so the caller returns immediately
       void this.executeJobWithTimeout(data);
       return { status: 'active' };
     } else {
@@ -199,29 +224,6 @@ export class SongProcessorService {
       }
 
       this.logger.log(`Processing completed youtubeId=${data.youtubeId}`);
-
-      if (data.webhookUrl) {
-        const workerSecret = this.configService.get<string>('WORKER_SECRET');
-        void lastValueFrom(
-          this.httpService.post(
-            data.webhookUrl,
-            {
-              youtubeId: data.youtubeId,
-              status: 'completed',
-            },
-            {
-              headers: {
-                'x-worker-secret': workerSecret,
-              },
-            },
-          ),
-        ).catch((err) => {
-          this.logger.error(
-            `Failed to send success webhook to ${data.webhookUrl}`,
-            err?.response?.data || err?.message,
-          );
-        });
-      }
     } catch (error) {
       if (timedOut || controller.signal.aborted) {
         timedOut = true;
@@ -230,37 +232,13 @@ export class SongProcessorService {
         );
       }
 
-      // Only the safe message leaves the worker; the full error stays here.
+      // Only the safe message leaves the processor; the full error stays here.
       const message = timedOut
         ? DOWNLOAD_FAILED_TIMEOUT
         : classifyDownloadError(error);
       this.failedJobs.add(data.youtubeId);
       this.failedMessages.set(data.youtubeId, message);
       this.logger.error(`Processing failed youtubeId=${data.youtubeId}`, error);
-
-      if (data.webhookUrl) {
-        const workerSecret = this.configService.get<string>('WORKER_SECRET');
-        void lastValueFrom(
-          this.httpService.post(
-            data.webhookUrl,
-            {
-              youtubeId: data.youtubeId,
-              status: 'failed',
-              error: message,
-            },
-            {
-              headers: {
-                'x-worker-secret': workerSecret,
-              },
-            },
-          ),
-        ).catch((err) => {
-          this.logger.error(
-            `Failed to send failure webhook to ${data.webhookUrl}`,
-            err?.response?.data || err?.message,
-          );
-        });
-      }
     } finally {
       clearTimeout(timeoutHandle);
 
@@ -515,7 +493,7 @@ export class SongProcessorService {
   /**
    * Storage-existence check that marks its own failures so the error
    * classifier reports storage trouble instead of a generic download failure.
-   * The original error is preserved as the cause for the worker log.
+   * The original error is preserved as the cause for the service log.
    */
   private async songFileExistsOrThrow(r2Key: string): Promise<boolean> {
     try {
