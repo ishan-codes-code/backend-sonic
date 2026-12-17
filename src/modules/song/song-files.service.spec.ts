@@ -328,6 +328,7 @@ describe('SongFilesService downloadAudio forwards the fixed args', () => {
 
 describe('yt-dlp cookies staging', () => {
   const fsExtra = jest.requireActual('fs-extra') as typeof fs;
+  const itPosix = process.platform === 'win32' ? it.skip : it;
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -377,6 +378,47 @@ describe('yt-dlp cookies staging', () => {
     }
   });
 
+  itPosix(
+    'stages a symlinked read-only source as a real writable file',
+    async () => {
+      const target = path.join(
+        os.tmpdir(),
+        `sonic-link-target-${Date.now()}-${process.pid}.txt`,
+      );
+      const source = path.join(
+        os.tmpdir(),
+        `sonic-link-source-${Date.now()}-${process.pid}.txt`,
+      );
+      const jobDir = makeJobDir();
+      fsExtra.writeFileSync(target, '# cookies\n');
+      fsExtra.symlinkSync(target, source);
+      fsExtra.chmodSync(target, 0o444);
+      try {
+        const staged = await (stageService(source) as any).stageCookiesCopy(
+          jobDir,
+        );
+
+        expect(staged).toBe(path.join(jobDir, STAGED_COOKIES_FILENAME));
+        // A real file, not a re-created link, with the same content.
+        expect(fsExtra.lstatSync(staged).isSymbolicLink()).toBe(false);
+        expect(fsExtra.lstatSync(staged).isFile()).toBe(true);
+        expect(fsExtra.readFileSync(staged, 'utf8')).toBe('# cookies\n');
+        // Writable in mode and in fact.
+        expect(fsExtra.statSync(staged).mode & 0o777).toBe(0o600);
+        fsExtra.appendFileSync(staged, '# written back\n');
+        // The source is untouched: still a link to a read-only target.
+        expect(fsExtra.lstatSync(source).isSymbolicLink()).toBe(true);
+        expect(fsExtra.statSync(target).mode & 0o777).toBe(0o444);
+        expect(fsExtra.readFileSync(target, 'utf8')).toBe('# cookies\n');
+      } finally {
+        fsExtra.chmodSync(target, 0o600);
+        await fsExtra.remove(source).catch(() => {});
+        await fsExtra.remove(target).catch(() => {});
+        await fsExtra.remove(jobDir).catch(() => {});
+      }
+    },
+  );
+
   it('warns and skips cookies when the configured file is missing', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation();
     const jobDir = makeJobDir();
@@ -406,7 +448,7 @@ describe('yt-dlp cookies staging', () => {
       `sonic-stage-unread-${Date.now()}-${process.pid}.txt`,
     );
     fsExtra.writeFileSync(source, secret);
-    jest.spyOn(fsExtra, 'copy').mockRejectedValue(
+    jest.spyOn(fsExtra, 'copyFile').mockRejectedValue(
       Object.assign(new Error('denied'), { code: 'EACCES' }) as never,
     );
     try {
@@ -428,7 +470,7 @@ describe('yt-dlp cookies staging', () => {
 
   it('stays silent when unset and the default file is missing', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation();
-    const copy = jest.spyOn(fsExtra, 'copy').mockRejectedValue(
+    const copyFile = jest.spyOn(fsExtra, 'copyFile').mockRejectedValue(
       Object.assign(new Error('missing'), { code: 'ENOENT' }) as never,
     );
     const jobDir = makeJobDir();
@@ -439,11 +481,11 @@ describe('yt-dlp cookies staging', () => {
 
       expect(staged).toBeUndefined();
       expect(warn).not.toHaveBeenCalled();
-      expect(copy).toHaveBeenCalledTimes(1);
-      expect(copy.mock.calls[0][0]).toBe(
+      expect(copyFile).toHaveBeenCalledTimes(1);
+      expect(copyFile.mock.calls[0][0]).toBe(
         path.join(process.cwd(), 'cookies.txt'),
       );
-      expect(copy.mock.calls[0][1]).toBe(
+      expect(copyFile.mock.calls[0][1]).toBe(
         path.join(jobDir, STAGED_COOKIES_FILENAME),
       );
     } finally {
@@ -453,7 +495,7 @@ describe('yt-dlp cookies staging', () => {
 
   it('warns when the default file exists but cannot be staged', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation();
-    jest.spyOn(fsExtra, 'copy').mockRejectedValue(
+    jest.spyOn(fsExtra, 'copyFile').mockRejectedValue(
       Object.assign(new Error('denied'), { code: 'EACCES' }) as never,
     );
     const jobDir = makeJobDir();
@@ -471,7 +513,7 @@ describe('yt-dlp cookies staging', () => {
 
   it('warns and skips cookies when the copy cannot be made writable', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation();
-    jest.spyOn(fsExtra, 'copy').mockResolvedValue(undefined as never);
+    jest.spyOn(fsExtra, 'copyFile').mockResolvedValue(undefined as never);
     jest
       .spyOn(fsExtra, 'chmod')
       .mockRejectedValue(new Error('chmod failed') as never);
@@ -712,7 +754,7 @@ describe('downloadAudio yt-dlp auth integration', () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation();
     // Hermetic unset+missing default: the real <cwd>/cookies.txt is absent,
     // but stage through a forced ENOENT so the test cannot depend on cwd.
-    jest.spyOn(fsExtra, 'copy').mockRejectedValue(
+    jest.spyOn(fsExtra, 'copyFile').mockRejectedValue(
       Object.assign(new Error('missing'), { code: 'ENOENT' }) as never,
     );
     const videoId = 'unsetparity1';
@@ -935,6 +977,47 @@ describe('SongFilesService abort and temp dirs', () => {
     await expect((service as any).execYtDlp(['dummy-arg'])).rejects.toThrow(
       /ENOENT/,
     );
+  });
+
+  it('spawn failures reject without spawnargs or proxy credentials', async () => {
+    const proxy = 'http://bot:hunter2@proxy.example.com:8080';
+    const service = createService({ YTDLP_PROXY: proxy });
+    (service as any).ytDlpWrap = {
+      getBinaryPath: () =>
+        path.join(os.tmpdir(), `sonic-no-such-binary-${Date.now()}`),
+    };
+
+    const err = await (service as any)
+      .execYtDlp(['--proxy', proxy])
+      .then(
+        () => null,
+        (e: Error) => e,
+      );
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/ENOENT/);
+    expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+    expect((err as any).spawnargs).toBeUndefined();
+    expect(err.message).not.toContain('hunter2');
+    expect(err.message).not.toContain('bot:hunter2');
+  });
+
+  it('a spawn failure during abort still rejects with the abort error', async () => {
+    const { service } = r2ModeService();
+    (service as any).ytDlpWrap = {
+      getBinaryPath: () =>
+        path.join(os.tmpdir(), `sonic-no-such-binary-${Date.now()}`),
+    };
+    const controller = new AbortController();
+
+    const pending = (service as any).execYtDlp(
+      ['dummy-arg'],
+      controller.signal,
+    );
+    // The spawn error fires asynchronously, so the abort always lands first.
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('ffmpeg helpers reject immediately when already aborted', async () => {

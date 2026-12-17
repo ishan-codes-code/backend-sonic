@@ -230,6 +230,20 @@ export function redactProxyCredentials(text: string, proxy?: string): string {
   return redacted;
 }
 
+/**
+ * Rebuild a spawn failure without the properties that carry the yt-dlp
+ * argument list: spawnargs includes --proxy credentials. Keeps the redacted
+ * message and the errno code only.
+ */
+function toRedactedSpawnError(error: Error, proxy?: string): Error {
+  const rebuilt = new Error(redactProxyCredentials(error.message, proxy));
+  const code = (error as NodeJS.ErrnoException).code;
+  if (typeof code === 'string') {
+    (rebuilt as NodeJS.ErrnoException).code = code;
+  }
+  return rebuilt;
+}
+
 /** The rejection used when an abort wins: the signal reason, else a timeout. */
 function abortError(signal?: AbortSignal): Error {
   const reason = signal?.reason as unknown;
@@ -307,9 +321,11 @@ export class SongFilesService implements OnModuleInit {
    * Copy the cookies file into the download's temp folder and return the copy.
    * The copy is mode 0o600 so yt-dlp can write cookies back even when the
    * source (e.g. a Render secret file) is read-only; it is removed with the
-   * folder. A missing or unreadable file never fails the download: staging
-   * returns undefined (no --cookies) and warns, without logging contents.
-   * Only an unset path with a missing default stays silent, as before.
+   * folder. copyFile follows symlinks, so a symlinked source becomes a real
+   * file the worker owns instead of a link back to the source. A missing or
+   * unreadable file never fails the download: staging returns undefined (no
+   * --cookies) and warns, without logging contents. Only an unset path with a
+   * missing default stays silent, as before.
    */
   private async stageCookiesCopy(
     jobDir: string,
@@ -319,7 +335,7 @@ export class SongFilesService implements OnModuleInit {
     const source = configured ?? getDefaultYtDlpCookiesPath();
     const staged = path.join(jobDir, STAGED_COOKIES_FILENAME);
     try {
-      await fs.copy(source, staged);
+      await fs.copyFile(source, staged);
     } catch (err: any) {
       if (!explicit && (err as NodeJS.ErrnoException)?.code === 'ENOENT') {
         return undefined;
@@ -584,7 +600,14 @@ export class SongFilesService implements OnModuleInit {
       signal?.addEventListener('abort', onAbort, { once: true });
       child.on('error', (error) => {
         settle(() =>
-          signal?.aborted ? reject(abortError(signal)) : reject(error),
+          signal?.aborted
+            ? reject(abortError(signal))
+            : reject(
+                toRedactedSpawnError(
+                  error,
+                  this.configService.get<string>('YTDLP_PROXY'),
+                ),
+              ),
         );
       });
       child.on('close', (code, closeSignal) => {
