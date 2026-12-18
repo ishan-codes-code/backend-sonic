@@ -43,6 +43,13 @@ The application runs as one process:
 - System deps: `ffmpeg`, `python3`/`python3-pip`, plus latest `yt-dlp` via pip. JS deps via `npm ci` with install scripts enabled (`ffmpeg-static` and `bcrypt` need them).
 - The image ships no `cookies.txt`; `.dockerignore` excludes `node_modules`, `dist`, `data`, `logs`, `.env*`, `cookies.txt`, `.git`, `coverage`.
 - `CMD` runs `node dist/apps/api/main.js`, listening on `PORT` (default 3000). Without the required config the API boots into setup mode instead of exiting.
+- Persistence is the operator's job: `data/config.json` and the setup-token hash live under `/app/data` (the working directory is `/app`), and local-mode songs live in the home directory's `songs` folder (`/root/songs` in the container). Mount volumes for both. The README's Docker example uses `--restart unless-stopped` because the process exits on purpose after each setup config save.
+
+### Install documentation
+
+- `README.md` is the public self-host guide (requirements, Termux/Docker/npm quick starts, first-time app setup, configuration summary, storage modes, Cloudflare Tunnel, YouTube blocking, cloud hosting, updates/backups/troubleshooting, development). Keep it in step with `scripts/install-termux.sh`, `scripts/run.sh`, the `Dockerfile`, and `docs/CONFIG.md`; do not re-add framework template text.
+- The Termux one-liner fetches the installer from the single-service branch and sets `BACKEND_BRANCH` to match (the installer otherwise defaults to cloning `release/v4`).
+- Configuration precedence is process environment > `.env` > `data/config.json` > defaults; keys present via environment or `.env` are environment-locked. The full key list and per-mode setup requirements live in `docs/CONFIG.md`.
 
 ### Module Layout
 

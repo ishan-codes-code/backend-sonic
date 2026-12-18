@@ -4,15 +4,18 @@ The single service reads `data/config.json` (or the file selected by
 `CONFIG_PATH`, relative to the process working directory). Configuration uses
 this precedence:
 
-1. Process environment variables, including values loaded from an existing `.env` file.
-2. `data/config.json`.
-3. Built-in defaults.
+1. Process environment variables.
+2. Values loaded from an existing `.env` file (a variable already set in
+   the process environment wins over `.env`).
+3. `data/config.json`.
+4. Built-in defaults.
 
 The API writes config updates atomically while holding an exclusive lock.
 Config and setup-token hash files are mode `0600`. The API generates missing
-JWT access and JWT refresh secrets. If a key is set in the environment, that
-value wins and the key is reported as environment-locked by the setup status
-endpoint. The app cannot change environment-locked values.
+JWT access, JWT refresh, and history secrets. If a key is set in the
+environment or `.env`, that value wins and the key is reported as
+environment-locked by the setup status endpoint. The app cannot change
+environment-locked values.
 
 Config file keys use the same names as environment variables, for example:
 
@@ -31,9 +34,13 @@ The API keys are `PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_EXPIRES_IN`,
 `JWT_REFRESH_EXPIRES_IN`, `JWT_PLAYBACK_SECRET`, `YOUTUBE_API_KEY`,
 `YOUTUBE_API_KEY_DEV`, `YOUTUBE_API_KEY_BACKUP`, `YOUTUBE_API_KEY_PROD`,
-`WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`, `API_CORS_ORIGIN`,
+`WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`, `SONIC_WEB_URL`,
+`SONIC_WEB_SYNC_DEBOUNCE_MS`, `API_CORS_ORIGIN`,
 `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`,
 `R2_BUCKET`, `YTDLP_COOKIES_PATH`, `YTDLP_PROXY`, `USE_WS_DB`, and `NODE_ENV`.
+`JWT_HISTORY_SECRET` is internal (not a setup key): the API generates it
+with the other JWT secrets when unset and uses it to sign listening-history
+tokens.
 Keys that are no longer recognized and are left in `data/config.json` or the
 environment are ignored when the config loads, so they do not block startup.
 That includes the removed worker keys (`WORKER_URL`, `WORKER_SECRET`,
@@ -240,8 +247,12 @@ should provide secrets as environment variables so they survive restarts.
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/refactor/single-service/scripts/install-termux.sh | BACKEND_BRANCH=refactor/single-service bash
 ```
+
+The installer clones the branch named by `BACKEND_BRANCH` (default
+`release/v4`); the command above sets it to the single-service branch so
+the installer and the checkout match.
 
 The installer installs dependencies, builds, then supervises the API.
 The API runs its in-memory download queue and waits for database
