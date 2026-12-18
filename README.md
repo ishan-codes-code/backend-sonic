@@ -117,7 +117,13 @@ cp .env.example .env
 ```
 
 Edit `.env` and set at least `DATABASE_URL`, `STORAGE_MODE=local`, and
-`YOUTUBE_API_KEY` (see sections 6 and 7). Then build and run:
+`YOUTUBE_API_KEY` (see sections 6 and 7). The copied `.env.example` ships
+with only those three keys active; every other key is commented out.
+Remove or comment out any key you do not use: a blank active value still
+counts as set for some keys and can block setup. Leave the JWT secrets
+unset so the service generates them on first boot, or set each one to a
+long random value, for example with `openssl rand -hex 48`. Then build
+and run:
 
 ```sh
 docker build -t sonic-backend .
@@ -336,19 +342,20 @@ Two optional settings help:
 
 Many cloud hosts wipe the local disk on restart or redeploy. On such a
 host, `data/config.json`, the setup token hash, and local-mode song files
-do not survive. Set every key as an environment variable in the host's
-settings (or pass an env file) so the service comes back configured:
+do not survive. Set the keys your deployment needs as environment
+variables in the host's settings (or pass an env file) so the service
+comes back configured. The keys are:
 
 ```sh
 PORT=3000
 DATABASE_URL=postgresql://...
 STORAGE_MODE=local
-JWT_ACCESS_SECRET=
-JWT_REFRESH_SECRET=
-JWT_HISTORY_SECRET=
+# JWT_ACCESS_SECRET=
+# JWT_REFRESH_SECRET=
+# JWT_HISTORY_SECRET=
 JWT_ACCESS_EXPIRES_IN=15m
 JWT_REFRESH_EXPIRES_IN=30d
-JWT_PLAYBACK_SECRET=
+# JWT_PLAYBACK_SECRET=
 YOUTUBE_API_KEY=
 WORKER_STREAM_SECRET=
 WORKER_STREAM_URL=
@@ -369,11 +376,13 @@ USE_WS_DB=
 NODE_ENV=production
 ```
 
-Fill in the values your storage mode needs (section 6), and remove the
-lines you do not use instead of leaving them blank: a blank value still
-counts as set for some keys (for example a blank `JWT_PLAYBACK_SECRET` in
-local mode) and can block setup or override saved values. Two
-consequences of a wiped disk to plan for:
+Fill in the values your storage mode needs (section 6). Remove or
+comment out every key you do not use: a blank active value still counts
+as set for some keys (for example a blank `JWT_PLAYBACK_SECRET` in local
+mode) and can block setup or override saved values. Leave the JWT
+secrets unset so the service generates them, or set each one to a long
+random value, for example with `openssl rand -hex 48`. Two consequences
+of a wiped disk to plan for:
 
 - The setup token lives in `data/`, so after a wipe the service prints a
   new one in the logs at boot. Grab the new token from the fresh log.
