@@ -33,7 +33,7 @@ On Android in Termux, run:
 curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
 ```
 
-The installer prompts for your Neon database URL in the terminal, then starts the API and worker.
+The installer prompts for your Neon database URL in the terminal, then starts the API (which also runs downloads).
 
 ## Project setup
 

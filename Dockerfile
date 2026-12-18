@@ -31,5 +31,5 @@ COPY . .
 # Build app
 RUN npm run build
 
-# Start worker
-CMD ["node", "dist/apps/worker/main.js"]
+# Start the API (single service; listens on PORT, default 3000)
+CMD ["node", "dist/apps/api/main.js"]

@@ -7,14 +7,85 @@ LOG_DIR="$ROOT/logs"
 PID_FILE="$LOG_DIR/supervisor.pid"
 mkdir -p "$LOG_DIR"
 
+# Split /proc/<pid>/cmdline into argv words. Sets _a0 (program) and _a1
+# (first argument); both empty when the process is unreadable. Reads /proc
+# directly, so no extra tooling is needed on Termux.
+_argv0_argv1() {
+  local words
+  words="$(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null || true)"
+  local IFS=' '
+  set -f
+  set -- $words
+  set +f
+  _a0="${1:-}"
+  _a1="${2:-}"
+}
+
+# True when $1 runs scripts/run.sh of this checkout (absolute or relative
+# invocation, direct or via bash): argv[0] is a shell, argv[1] is the script,
+# and the working directory is this $ROOT. Matching argv instead of the whole
+# command line keeps shells that merely mention run.sh from matching; this
+# shell itself is excluded by pid.
+is_our_supervisor() {
+  local pid="$1" _a0 _a1
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  [ "$pid" -eq "$$" ] 2>/dev/null && return 1
+  _argv0_argv1 "$pid"
+  case "$_a0" in *sh) ;; *) return 1;; esac
+  case "$_a1" in *scripts/run.sh) ;; *) return 1;; esac
+  [ "$(readlink "/proc/$pid/cwd" 2>/dev/null || true)" = "$ROOT" ]
+}
+
+# True when $1 is a node process running this checkout's dist entries
+# (absolute or relative argv[1]: the previous version launched node with
+# relative entries). Other checkouts are untouched because their working
+# directory differs.
+is_our_node() {
+  local pid="$1" _a0 _a1
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  [ "$pid" -eq "$$" ] 2>/dev/null && return 1
+  _argv0_argv1 "$pid"
+  case "$_a0" in node|*/node) ;; *) return 1;; esac
+  case "$_a1" in *dist/apps/*) ;; *) return 1;; esac
+  [ "$(readlink "/proc/$pid/cwd" 2>/dev/null || true)" = "$ROOT" ]
+}
+
+# Stop orphaned loops and services of this checkout.
+stop_orphans() {
+  local pids pid alive cmdline_file
+  pids=''
+  for cmdline_file in /proc/[0-9]*/cmdline; do
+    pid="${cmdline_file#/proc/}"
+    pid="${pid%/cmdline}"
+    if is_our_supervisor "$pid" || is_our_node "$pid"; then
+      pids="$pids $pid"
+    fi
+  done
+  for pid in $pids; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for _ in 1 2 3 4 5; do
+    alive=''
+    for pid in $pids; do
+      if kill -0 "$pid" 2>/dev/null; then
+        alive="$alive $pid"
+      fi
+    done
+    if [ -z "$alive" ]; then
+      return 0
+    fi
+    pids="$alive"
+    sleep 1
+  done
+  for pid in $pids; do
+    kill -9 "$pid" 2>/dev/null || true
+  done
+}
+
 if [[ "${1:-}" == "stop" ]]; then
   if [[ -f "$PID_FILE" ]]; then
     pid="$(cat "$PID_FILE")"
-    process_args=''
-    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-      process_args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
-    fi
-    if [[ "$process_args" == *"$ROOT/scripts/run.sh"* ]]; then
+    if is_our_supervisor "$pid"; then
       kill "$pid"
       for _ in {1..10}; do
         if ! kill -0 "$pid" 2>/dev/null; then
@@ -29,6 +100,7 @@ if [[ "${1:-}" == "stop" ]]; then
     fi
     rm -f "$PID_FILE"
   fi
+  stop_orphans
   exit 0
 fi
 
@@ -64,18 +136,16 @@ run_service() {
   done
 }
 
-run_service api dist/apps/api/main.js &
+run_service api "$ROOT/dist/apps/api/main.js" &
 api_pid=$!
-run_service worker dist/apps/worker/main.js &
-worker_pid=$!
 printf '%s\n' "$$" >"$PID_FILE"
 
 stop_children() {
   trap - EXIT INT TERM
-  kill "$api_pid" "$worker_pid" 2>/dev/null || true
-  wait "$api_pid" "$worker_pid" 2>/dev/null || true
+  kill "$api_pid" 2>/dev/null || true
+  wait "$api_pid" 2>/dev/null || true
   rm -f "$PID_FILE"
 }
 trap stop_children EXIT INT TERM
 
-wait "$api_pid" "$worker_pid"
+wait "$api_pid"

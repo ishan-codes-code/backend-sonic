@@ -1,6 +1,6 @@
 # Runtime configuration
 
-The API and worker share `data/config.json` (or the file selected by
+The single service reads `data/config.json` (or the file selected by
 `CONFIG_PATH`, relative to the process working directory). Configuration uses
 this precedence:
 
@@ -9,11 +9,10 @@ this precedence:
 3. Built-in defaults.
 
 The API writes config updates atomically while holding an exclusive lock.
-Config and setup-token hash files are mode `0600`. The API alone generates
-missing JWT access, JWT refresh, and worker secrets; the worker never generates
-secrets. If a key is set in the environment, that value wins and the key is
-reported as environment-locked by the setup status endpoint. The app cannot
-change environment-locked values.
+Config and setup-token hash files are mode `0600`. The API generates missing
+JWT access and JWT refresh secrets. If a key is set in the environment, that
+value wins and the key is reported as environment-locked by the setup status
+endpoint. The app cannot change environment-locked values.
 
 Config file keys use the same names as environment variables, for example:
 
@@ -32,12 +31,14 @@ The API keys are `PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_EXPIRES_IN`,
 `JWT_REFRESH_EXPIRES_IN`, `JWT_PLAYBACK_SECRET`, `YOUTUBE_API_KEY`,
 `YOUTUBE_API_KEY_DEV`, `YOUTUBE_API_KEY_BACKUP`, `YOUTUBE_API_KEY_PROD`,
-`WORKER_URL`, `WORKER_SECRET`, `WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`,
-`API_CORS_ORIGIN`, `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, `R2_BUCKET`, `YTDLP_COOKIES_PATH`, `YTDLP_PROXY`,
-`USE_WS_DB`, and `NODE_ENV`. Keys that are no longer recognized and are left
-in `data/config.json` or the environment are ignored when the config loads,
-so they do not block startup.
+`WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`, `API_CORS_ORIGIN`,
+`CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`,
+`R2_BUCKET`, `YTDLP_COOKIES_PATH`, `YTDLP_PROXY`, `USE_WS_DB`, and `NODE_ENV`.
+Keys that are no longer recognized and are left in `data/config.json` or the
+environment are ignored when the config loads, so they do not block startup.
+That includes the removed worker keys (`WORKER_URL`, `WORKER_SECRET`,
+`WORKER_PORT`, `WORKER_CORS_ORIGIN`, `API_CALLBACK_URL`): leftover values are
+silently ignored.
 
 `YTDLP_COOKIES_PATH` points at a Netscape-format cookies file used to
 authenticate yt-dlp downloads (this is what clears "Sign in to confirm
@@ -49,7 +50,7 @@ present. A missing or unreadable explicitly-configured file only logs a
 warning (never the file contents) and the download proceeds without cookies.
 `YTDLP_PROXY` (optional) is passed to yt-dlp as `--proxy`; its credentials
 are redacted from every log and error, including the yt-dlp stderr tail. At
-worker start the log reports once whether cookies and proxy are configured,
+API startup the log reports once whether cookies and proxy are configured,
 without values. Unset variables behave exactly as before (Termux).
 
 `STORAGE_MODE` is `"local"` or `"r2"`, settable through `POST /setup/config`
@@ -70,12 +71,10 @@ request, or stored file), the API generates one and persists it alongside the
 other values; an existing secret is never replaced, and restarts keep the
 saved value.
 
-The worker keys are `WORKER_PORT`, `DATABASE_URL`, `STORAGE_MODE`,
-`WORKER_SECRET`, `WORKER_CORS_ORIGIN`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, and `R2_BUCKET`. Both the API and the worker use the saved
-mode after setup: the API restarts after every config save, and the worker
-restarts (under the supervisor) whenever any saved key except `WORKER_SECRET`
-changes, which includes `STORAGE_MODE`.
+There is no separate worker process: downloads run in the API's own
+in-memory queue, one at a time, with the job timeout counted from when a job
+starts (waiting jobs never expire as failed). The API restarts after every
+config save, so the saved mode takes effect immediately.
 
 ## Local storage mode
 
@@ -98,7 +97,7 @@ timeout, then the finished file is copied to a temporary file inside `~/songs`
 and atomically renamed to its final name; the song is marked ready only after
 the rename, the download folder is cleaned up on success, failure, or abort,
 and local mode makes no R2 calls. Failures report one fixed safe message (see
-`PR_DESCRIPTION.md`); the full error stays in the worker log.
+`PR_DESCRIPTION.md`); the full error stays in the API log.
 
 A database row alone never means a local song is ready. When a file is
 missing, every play path (direct play, metadata play, playlist tracks, and
@@ -117,7 +116,7 @@ web page in scope.
 
 An admin (login plus the admin role) can see which song files use space and
 delete them to free it. Both routes live under `/admin`, are registered in
-`ApiModule` only (not `SetupModule` or the worker), and use the current
+`ApiModule` only (not `SetupModule`), and use the current
 storage mode the same way playback does. No schema changes.
 
 `GET /admin/songs` lists the current storage only and returns
@@ -232,11 +231,9 @@ additionally reports `storageModes: ["local", "r2"]`, the modes this backend
 supports; older backends omit the field, which the app must treat as
 `"r2" only`.
 
-Updating either JWT secret invalidates existing JWTs. Updating `WORKER_SECRET`
-is read by the worker without a restart; the API restarts after config saves.
-Worker changes that affect its initialized dependencies cause a worker restart.
-Hosts with ephemeral filesystems (including Render) should provide secrets as
-environment variables so they survive restarts.
+Updating either JWT secret invalidates existing JWTs. The API restarts
+after config saves. Hosts with ephemeral filesystems (including Render)
+should provide secrets as environment variables so they survive restarts.
 
 ## Termux install
 
@@ -246,9 +243,10 @@ In Termux, run:
 curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
 ```
 
-The installer installs dependencies, builds, then supervises the API and
-worker. The worker uses its in-memory queue and waits for database connectivity;
-no separate queue service is required. Use the printed LAN URL and one-time
+The installer installs dependencies, builds, then supervises the API.
+The API runs its in-memory download queue and waits for database
+connectivity; no separate queue service is required. Use the printed LAN URL
+and one-time
 setup token in the mobile app. If setup is incomplete and no token is printed,
 rerun the installer with `--reconfigure` to generate a new token (it also
 re-prompts for the database URL). Install the Termux:Boot Android app and rerun
