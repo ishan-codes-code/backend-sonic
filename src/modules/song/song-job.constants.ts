@@ -1,19 +1,12 @@
 /**
  * Shared download-job limits and failure messages.
  *
- * The worker (SongProcessorService) and the API (SongJobsService) both import
- * from here so the timeout and the pending-job expiry can never drift apart.
+ * The single download queue (SongProcessorService) counts the timeout from
+ * when a job starts; waiting jobs have no timer and never expire as failed.
  */
 
-/** Hard limit for one download job on the worker. Abort fires at this age. */
+/** Hard limit for one download job. Abort fires at this age past the start. */
 export const JOB_TIMEOUT_MS = 180_000;
-
-/**
- * A pending API job is treated as expired (stuck worker, lost callback) after
- * the job limit plus this grace period. Checked lazily on status polls and new
- * requests; there is no background timer.
- */
-export const PENDING_JOB_EXPIRY_MS = JOB_TIMEOUT_MS + 30_000;
 
 /**
  * Wait estimates stay on the old snappy values so queued songs keep showing
@@ -23,10 +16,9 @@ export const ESTIMATE_ACTIVE_JOB_MS = 60_000;
 export const ESTIMATE_WAITING_JOB_MS = 45_000;
 
 // ── Safe failure messages ────────────────────────────────────────────────────
-// The only download-failure texts the app ever sees. The worker classifies
-// every download error into this list; the API accepts only these values and
-// replaces anything else with the general message. Raw errors, command output
-// and paths stay in the worker log.
+// The only download-failure texts the app ever sees. The download processor
+// classifies every download error into this list. Raw errors, command output
+// and paths stay in the service log.
 
 export const DOWNLOAD_FAILED_TIMEOUT =
   'Download timed out. Please try again.';
@@ -78,7 +70,7 @@ export function toSafeFailureMessage(value: unknown): DownloadFailureMessage {
 }
 
 /**
- * Classify a worker download error into one safe message. Our own errors
+ * Classify a download error into one safe message. Our own errors
  * (timeout, duration, storage) match on the full error text; yt-dlp output
  * is classified only from stderr lines starting with "ERROR:", so the
  * command, arguments, paths, and warnings can never misclassify (e.g. a path

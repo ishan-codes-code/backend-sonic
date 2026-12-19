@@ -19,7 +19,7 @@ describe('history secret generation', () => {
       'JWT_ACCESS_SECRET',
       'JWT_REFRESH_SECRET',
       'JWT_HISTORY_SECRET',
-      'WORKER_SECRET',
+      'YOUTUBE_API_KEY',
     ]) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
@@ -44,7 +44,7 @@ describe('history secret generation', () => {
           DATABASE_URL: 'postgres://example/db',
           JWT_ACCESS_SECRET: 'existing-access',
           JWT_REFRESH_SECRET: 'existing-refresh',
-          WORKER_SECRET: 'existing-worker',
+          YOUTUBE_API_KEY: 'existing-yt-key',
         },
         null,
         2,

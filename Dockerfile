@@ -1,4 +1,4 @@
-FROM node:20-bookworm
+FROM node:22-bookworm
 
 # Prevent interactive prompts
 ENV DEBIAN_FRONTEND=noninteractive
@@ -21,10 +21,9 @@ WORKDIR /app
 
 # Copy package files
 COPY package*.json ./
-COPY cookies.txt /app/cookies.txt
 
-# Install dependencies
-RUN npm install
+# Install dependencies (install scripts stay enabled: ffmpeg-static and bcrypt need them)
+RUN npm ci
 
 # Copy source
 COPY . .
@@ -32,5 +31,5 @@ COPY . .
 # Build app
 RUN npm run build
 
-# Start worker
-CMD ["node", "dist/apps/worker/main.js"]
+# Start the API (single service; listens on PORT, default 3000)
+CMD ["node", "dist/apps/api/main.js"]

@@ -1,10 +1,13 @@
+import { existsSync } from 'fs';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
 import { AllExceptionsFilter } from '../../infrastructure/common/filters/all-exceptions.filter';
 import {
+  describeYtDlpAuthStatus,
   ensureSetupToken,
+  getDefaultYtDlpCookiesPath,
   loadRuntimeConfig,
 } from '../../infrastructure/config/runtime-config';
 
@@ -17,6 +20,14 @@ async function bootstrap() {
   if (setupToken.created && setupToken.token) {
     console.info(`SETUP TOKEN: ${setupToken.token}`);
   }
+
+  // Log once whether yt-dlp cookies and proxy are configured. Reports
+  // booleans only: cookie paths and proxy credentials never reach the log.
+  const cookiesConfigured =
+    !!runtimeConfig.YTDLP_COOKIES_PATH ||
+    existsSync(getDefaultYtDlpCookiesPath());
+  const proxyConfigured = !!runtimeConfig.YTDLP_PROXY;
+  console.log(describeYtDlpAuthStatus(cookiesConfigured, proxyConfigured));
 
   if (setupRequired) {
     console.log('Setup required. Waiting for app to configure.');

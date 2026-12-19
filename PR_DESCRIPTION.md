@@ -8,7 +8,7 @@ Sonic Backend is a modern NestJS API designed for high-performance music streami
 
 The system supports:
 - **Unified Playback**: A single `/songs/play` endpoint that resolves songs from various sources (global catalog, direct IDs, or YouTube).
-- **Intelligent Ingestion**: Background workers handle audio downloading (`yt-dlp`), normalization/conversion (`ffmpeg`), and secure storage (Cloudflare R2).
+- **Intelligent Ingestion**: In-process background jobs handle audio downloading (`yt-dlp`), normalization/conversion (`ffmpeg`), and secure storage (Cloudflare R2).
 - **Radio & Recommendations**: Similar-song recommendations from YouTube Music up-next, seeded from listening history and taste signals.
 - **Library & Playlists**: Structured user library with automated "Favorites" system and dynamic mosaic thumbnails.
 
@@ -25,21 +25,35 @@ The system balances shared storage efficiency with personal user experiences. Ea
 - **Database**: Neon Postgres (Serverless)
 - **ORM**: Drizzle ORM (with Drizzle Kit for migrations)
 - **Storage**: Cloudflare R2 (S3-compatible via AWS SDK)
-- **Queue**: In-memory worker queue; the API dispatches jobs to the worker over HTTP.
+- **Queue**: In-memory download queue inside the API; no separate worker process and no HTTP dispatch.
 - **Authentication**: JWT (Access & Refresh tokens with session persistence)
 - **Media**: `yt-dlp-wrap` for downloads, `ffmpeg-static` for audio processing
 
 ### Boot Flow
 
-The application runs as two distinct processes:
+The application runs as one process:
 
-1. **API Server**: Entry point in [src/apps/api/main.ts](/src/apps/api/main.ts). Handles HTTP traffic, authentication, and validation.
-2. **Background Worker**: Entry point in [src/apps/worker/main.ts](/src/apps/worker/main.ts). Receives HTTP processing requests and queues them in memory to prepare media.
+- **API Server**: Entry point in [src/apps/api/main.ts](/src/apps/api/main.ts). Handles HTTP traffic, authentication, and validation, and runs the download queue in-process.
+
+### API Docker Image
+
+`Dockerfile` builds the API as a Docker service (Render):
+
+- Base `node:22-bookworm` (resolved `undici@8.14.0` requires Node `>= 22.19.0`).
+- System deps: `ffmpeg`, `python3`/`python3-pip`, plus latest `yt-dlp` via pip. JS deps via `npm ci` with install scripts enabled (`ffmpeg-static` and `bcrypt` need them).
+- The image ships no `cookies.txt`; `.dockerignore` excludes `node_modules`, `dist`, `data`, `logs`, `.env*`, `cookies.txt`, `.git`, `coverage`.
+- `CMD` runs `node dist/apps/api/main.js`, listening on `PORT` (default 3000). Without the required config the API boots into setup mode instead of exiting.
+- Persistence is the operator's job: `data/config.json` and the setup-token hash live under `/app/data` (the working directory is `/app`), and local-mode songs live in the home directory's `songs` folder (`/root/songs` in the container). Mount volumes for both. The README's Docker example uses `--restart unless-stopped` because the process exits on purpose after each setup config save.
+
+### Install documentation
+
+- `README.md` is the public self-host guide (requirements, Termux/Docker/npm quick starts, first-time app setup, configuration summary, storage modes, Cloudflare Tunnel, YouTube blocking, cloud hosting, updates/backups/troubleshooting, development). Keep it in step with `scripts/install-termux.sh`, `scripts/run.sh`, the `Dockerfile`, and `docs/CONFIG.md`; do not re-add framework template text.
+- The Termux one-liner fetches the installer from the single-service branch and sets `BACKEND_BRANCH` to match (the installer otherwise defaults to cloning `release/v4`).
+- Configuration precedence is process environment > `.env` > `data/config.json` > defaults; keys present via environment or `.env` are environment-locked. The full key list and per-mode setup requirements live in `docs/CONFIG.md`.
 
 ### Module Layout
 
-- **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Listening, Home).
-- **`WorkerModule`**: Composition in [src/apps/worker/worker.module.ts](/src/apps/worker/worker.module.ts). Houses the `SongProcessor` logic.
+- **`ApiModule`**: Core composition in [src/apps/api/api.module.ts](/src/apps/api/api.module.ts). Orchestrates global modules (Config, Throttler, Database, R2) and feature modules (Auth, Songs, Playlist, Search, Recommendation, Listening, Home). The `SongProcessor` logic lives in the songs module and is called directly, in-process.
 
 ## Data Model
 
@@ -61,7 +75,7 @@ Schema lives in [src/infrastructure/database/schema.ts](/src/infrastructure/data
 
 ## Source Structure
 
-- `src/apps/`: Entry points for API and Worker.
+- `src/apps/`: API entry point.
 - `src/modules/auth/`: JWT-based auth and automatic "Favorites" initialization.
 - `src/modules/songs/`: Granular song management (catalog, file handling, streaming, YouTube resolution, and the LRCLIB lyrics cache: parser, client, matcher, service, controller).
 - `src/modules/playlist/`: CRUD operations with dynamic thumbnailing (mosaic of first 4 unique covers), plus `SharingService` for sonic-web publish/sync/revoke and shared-link preview/save-copy.
@@ -85,7 +99,7 @@ The `/songs/play` flow is the core of the app:
 1. Extracts audio via `yt-dlp`.
 2. Converts to optimized AAC (`.m4a`) via `ffmpeg`.
 3. Uploads to Cloudflare R2 and persists the song entry to the database.
-4. Returns worker job status and final `streamUrl` and `song` metadata through the existing HTTP endpoints.
+4. Reports job status and final `streamUrl` and `song` metadata through the existing HTTP endpoints.
 
 Download reliability notes:
 
@@ -99,25 +113,32 @@ Download reliability notes:
 - Each download runs in its own folder under `<os.tmpdir()>/sonic-downloads`
   (yt-dlp output, partials, originals, FFmpeg output). The folder is removed
   after success, failure, or abort, once its processes stopped; leftovers are
-  removed on worker startup before jobs are accepted.
+  removed at API startup before jobs are accepted.
 - Failures carry one fixed safe message (timed out, video unavailable,
-  YouTube blocked, too long, too short, storage failed, general failure). The
-  worker classifies every error into this list, sends it in the failure
-  callback and worker `GET /status`, and keeps the full error in its own log.
-  The API accepts only list members, stores the message with the failed job,
-  and `GET /song/job/:id` returns `{ status: 'failed', song: null, message }`.
-  Clearing a failure for retry clears the message.
-- API pending jobs expire 30 s after the job limit (checked lazily on status
-  polls and new requests, no timer). An expired job — or a busy job the worker
-  reports as `not_found` — is resolved from the database and storage: file
-  present returns `completed`, confirmed missing marks `failed` (no new
-  download from that poll), and a storage-check failure stays `503` without
-  marking failed. New play requests retry expired jobs.
-- `AllExceptionsFilter` (shared by API, worker, and setup mode) logs every
+  YouTube blocked, too long, too short, storage failed, general failure).
+  Every error is classified into this list in-process, the message is stored
+  with the failed job, and `GET /song/job/:id` returns
+  `{ status: 'failed', song: null, message }`. Clearing a failure for retry
+  clears the message.
+- One queue holds active, waiting, and failed jobs; the 180 s timeout counts
+  from when a job starts, so waiting jobs never expire as failed. Ids the
+  queue no longer tracks are resolved from the database and storage: file
+  present returns `completed`, a row without a file starts a new download,
+  and a storage-check failure stays `503` without marking failed. New play
+  requests retry failed jobs.
+- `AllExceptionsFilter` (shared by the API and setup mode) logs every
   500+ response with method, queryless path, status, error name/code/cause,
   and stack frame lines only. Bodies, headers, queries, tokens, SQL, params,
   detail fields, and class 22/23 DB messages are never logged; connection
   strings are redacted. Response bodies and statuses are unchanged.
+- yt-dlp auth for bot-check/429 responses: the `YTDLP_COOKIES_PATH` file is
+  copied (mode `0600`) into each download folder because secret files may be
+  read-only and yt-dlp writes cookies back, and the copy is removed with the
+  folder; a missing or unreadable file only warns and the download proceeds
+  without cookies. Optional `YTDLP_PROXY` is passed as `--proxy` with
+  credentials redacted from every log and error, including the stderr tail.
+  API startup logs once whether cookies and proxy are configured (no
+  values). Unset variables behave as before.
 
 ### Playlist & Library Management
 
@@ -130,7 +151,7 @@ Download reliability notes:
   1. `POST /song/play` with `{ "songId": "<track id>" }` (metadata fields must be absent on this path), or with `{ trackName, artistName, youtubeId }` where `artistName` is the track artists joined with `", "`. The stored row is found and, because its file is missing, the normal re-download job is created from the stored metadata.
   2. On `{ type: "job", jobId }`, poll `GET /song/job/:jobId` as today until `completed`, then stream the returned song.
 - **Playlist sharing (sonic-web)**: This server is the source of truth; sonic-web (`SONIC_WEB_URL`, default `https://music-sonic.vercel.app`) holds a published snapshot. `SharingService` (`src/modules/playlist/sharing.service.ts`, 8 s timeouts, secret never logged) publishes on `isPublic` false→true via `POST /api/playlists` (or `PUT` to revive a previously revoked share id), syncs edits while public via a trailing debounced `PUT` (per-playlist timer, default 5 minutes via `SONIC_WEB_SYNC_DEBOUNCE_MS`, `0` disables; N rapid edits yield one PUT with the latest snapshot; a PUT 404 falls through to a fresh POST), and revokes via `DELETE` on unpublish or delete (404/410/403 count as done; 403 means the stored secret was rejected, so pending state is dropped with a secret-free warning). Publish/sync/revoke for one playlist run through an in-process per-playlist queue and re-read the row when they run, so overlapping operations cannot race (a queued revoke skips if the playlist is public again; a queued sync skips if it is private again). Local commits record intent first — unpublish and public edits set `sharePending=true` in the same DB update, add/remove song on a public playlist writes it just before syncing — and it is cleared only when the matching remote operation succeeds while the playlist state still matches and no newer edit landed after that snapshot was loaded (a newer `updatedAt` keeps the pending flag for the sweep; replacement credentials from a POST are still stored). A scheduled sync also invalidates the playlist songs cache when it settles, so a replaced share id is not served stale. If a just-created share's credentials cannot be persisted (DB error or 0 rows updated), the share is revoked immediately or queued in `share_revocations`. Deleting a shared playlist inserts its `share_revocations` row before the playlist row is deleted (aborting the delete if that fails) and removes it only after the remote DELETE succeeds. Failures set `sharePending`; an in-process sweep every 10 minutes retries pending PUTs/revokes (calling `syncNow` directly, never debounced) and durable `share_revocations`. Publish, revoke, and playlist delete are immediate and cancel any pending debounced sync for that playlist; `sharePending` is committed before a sync is scheduled, so a crash mid-debounce is retried by the sweep. Publishing is the only user-waited call: sonic-web 503/unreachable returns `503 { message, code: "SHARING_UNAVAILABLE" }` and 429 returns `429 { code: "SHARING_RATE_LIMITED" }`, leaving the playlist private; 0 tracks is a `400` (this includes an empty Favorites). Favorites/system playlists publish, sync, and revoke like any other playlist (500-track cap kept). Rollback note: a version that cannot share system playlists clears pending system rows without a remote DELETE and cannot unpublish them, so unpublish any published Favorites on this version (or verify remote cleanup) before rolling back or running mixed versions on one database. `shareId` is returned by `GET /playlist/getAll`, `GET /playlist/:id`, and `GET /playlist/:id/songs`; `shareSecret` is never returned. `POST /playlist/create` always creates a private playlist (`isPublic` in the body is ignored); publish via `PATCH /playlist/:id { isPublic: true }` once songs exist.
-- **Save a copy from a link**: `GET /playlist/shared/:shareId/preview` proxies the sonic-web snapshot (404/410 → `404 { code: "SHARE_NOT_FOUND" }`, 503 → `SHARING_UNAVAILABLE`). `POST /playlist/shared/:shareId/save` creates a private copy: existing songs are reused by `youtubeId`; missing ones become metadata-only rows with a deterministic placeholder `r2Key` (`pending/<youtubeId>.pending`, overwritten by the worker's `updateR2Key` on download and treated as missing by every existence check), artists linked via `ArtistService`; name collisions gain ` (2)`, ` (3)` suffixes. The reserved name "Favorites" is always skipped, so a save-copy named "Favorites" becomes "Favorites (2)".
+- **Save a copy from a link**: `GET /playlist/shared/:shareId/preview` proxies the sonic-web snapshot (404/410 → `404 { code: "SHARE_NOT_FOUND" }`, 503 → `SHARING_UNAVAILABLE`). `POST /playlist/shared/:shareId/save` creates a private copy: existing songs are reused by `youtubeId`; missing ones become metadata-only rows with a deterministic placeholder `r2Key` (`pending/<youtubeId>.pending`, overwritten by `updateR2Key` on download and treated as missing by every existence check), artists linked via `ArtistService`; name collisions gain ` (2)`, ` (3)` suffixes. The reserved name "Favorites" is always skipped, so a save-copy named "Favorites" becomes "Favorites (2)".
 
 ## API Surface
 
@@ -145,7 +166,7 @@ Download reliability notes:
 - `GET /songs/job/:jobId`: Polling song processing status.
 - `GET /songs/:id/lyrics`: Cached LRCLIB lyrics for one song (JWT required; 404 for an unknown song). Returns `{ status, synced, plain, source }` from the `lyrics` cache, fetching from LRCLIB on a miss, an expired `none`, or any title/artist/album/duration change since the fetch; concurrent fetches for the same song share one request, and a transient LRCLIB failure returns 503 without caching.
 - `GET /songs/getAll`: Listing global catalog.
-- `POST /song/:id/correct` (body `{ url }`, YouTube link or bare id): user correction — downloads the video and swaps it into the SAME song row (playlists/history intact; skips only the expected-duration comparison — downloadAudio's 30–600s absolute limits still apply). `200 { changed: false }` when the link matches the current video; `201 { changed: true, type: 'job', jobId }` when a replace job was queued (poll `GET /song/job/:jobId`); `400` for a non-YouTube link; `404` for an unknown song; `409 { message, existingSongId }` when another row uses that video (`409 { message }` when the video is already being downloaded by another job). The worker job carries `replaceSongId`; stream URLs are cached by `r2Key` so the swap invalidates them.
+- `POST /song/:id/correct` (body `{ url }`, YouTube link or bare id): user correction — downloads the video and swaps it into the SAME song row (playlists/history intact; skips only the expected-duration comparison — downloadAudio's 30–600s absolute limits still apply). `200 { changed: false }` when the link matches the current video; `201 { changed: true, type: 'job', jobId }` when a replace job was queued (poll `GET /song/job/:jobId`); `400` for a non-YouTube link; `404` for an unknown song; `409 { message, existingSongId }` when another row uses that video (`409 { message }` when the video is already being downloaded by another job). The job carries `replaceSongId`; stream URLs are cached by `r2Key` so the swap invalidates them.
 
 ### Playlists
 - `POST /playlist/create`: Create new playlist. Always created private — `isPublic` in the body is ignored; publish afterwards via `PATCH /playlist/:id` once it has songs.
@@ -176,7 +197,7 @@ Download reliability notes:
 - `GET /search?q=...&limit=...`: Search YouTube Music songs (limit 1..20, default 10). Returns `[{ youtubeId, trackName, artistName, albumName, durationSec, image, source: 'ytm' }]`; filters out known durations < 30s or > 1200s; 5-minute cache; 503 when YTM is unavailable.
 - `GET /recommend?limit=...&seedSongId=...`: Similar tracks for the user (radio seeds from history/taste, YTM up-next). Items carry `youtubeId` for direct playback. There is no genre-based tracks endpoint.
 
-### Admin storage (login + admin role; full API only, not SetupModule or worker)
+### Admin storage (login + admin role; full API only, not SetupModule)
 - `GET /admin/storage`: Current storage mode and R2 settings state (booleans only, never secrets).
 - `POST /admin/storage`: Switch `STORAGE_MODE` between `local` and `r2` with settings; restarts the API.
 - `GET /admin/songs`: Storage inventory for the current mode only.
@@ -203,6 +224,6 @@ Download reliability notes:
 
 Update this file before each `git push` if you change:
 - Route signatures or Request DTOs.
-- Background worker logic or job contracts.
+- Background job logic or job contracts.
 - Database schema (migrations).
 - External API integrations (YouTube Music, LRCLIB).

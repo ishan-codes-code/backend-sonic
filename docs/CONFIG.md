@@ -1,19 +1,21 @@
 # Runtime configuration
 
-The API and worker share `data/config.json` (or the file selected by
+The single service reads `data/config.json` (or the file selected by
 `CONFIG_PATH`, relative to the process working directory). Configuration uses
 this precedence:
 
-1. Process environment variables, including values loaded from an existing `.env` file.
-2. `data/config.json`.
-3. Built-in defaults.
+1. Process environment variables.
+2. Values loaded from an existing `.env` file (a variable already set in
+   the process environment wins over `.env`).
+3. `data/config.json`.
+4. Built-in defaults.
 
 The API writes config updates atomically while holding an exclusive lock.
-Config and setup-token hash files are mode `0600`. The API alone generates
-missing JWT access, JWT refresh, and worker secrets; the worker never generates
-secrets. If a key is set in the environment, that value wins and the key is
-reported as environment-locked by the setup status endpoint. The app cannot
-change environment-locked values.
+Config and setup-token hash files are mode `0600`. The API generates missing
+JWT access, JWT refresh, and history secrets. If a key is set in the
+environment or `.env`, that value wins and the key is reported as
+environment-locked by the setup status endpoint. The app cannot change
+environment-locked values.
 
 Config file keys use the same names as environment variables, for example:
 
@@ -32,12 +34,35 @@ The API keys are `PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ACCESS_EXPIRES_IN`,
 `JWT_REFRESH_EXPIRES_IN`, `JWT_PLAYBACK_SECRET`, `YOUTUBE_API_KEY`,
 `YOUTUBE_API_KEY_DEV`, `YOUTUBE_API_KEY_BACKUP`, `YOUTUBE_API_KEY_PROD`,
-`WORKER_URL`, `WORKER_SECRET`, `WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`,
-`API_CORS_ORIGIN`, `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, `R2_BUCKET`, `YTDLP_COOKIES_PATH`,
-`USE_WS_DB`, and `NODE_ENV`. Keys that are no longer recognized and are left
-in `data/config.json` or the environment are ignored when the config loads,
-so they do not block startup.
+`WORKER_STREAM_SECRET`, `WORKER_STREAM_URL`, `SONIC_WEB_URL`,
+`SONIC_WEB_SYNC_DEBOUNCE_MS`, `API_CORS_ORIGIN`,
+`CLOUDFLARE_ACCOUNT_ID`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`,
+`R2_BUCKET`, `YTDLP_COOKIES_PATH`, `YTDLP_PROXY`, `USE_WS_DB`, and `NODE_ENV`.
+`JWT_HISTORY_SECRET` is internal (not a setup key): the API generates it
+with the other JWT secrets when unset and uses it to sign listening-history
+tokens.
+Keys that are no longer recognized and are left in `data/config.json` or the
+environment are ignored when the config loads, so they do not block startup.
+That includes the removed worker keys (`WORKER_URL`, `WORKER_SECRET`,
+`WORKER_PORT`, `WORKER_CORS_ORIGIN`, `API_CALLBACK_URL`): leftover values are
+silently ignored.
+
+`YTDLP_COOKIES_PATH` points at a Netscape-format cookies file used to
+authenticate yt-dlp downloads (this is what clears "Sign in to confirm
+you're not a bot" and HTTP 429 responses). Render secret files work: the file
+is copied into each download's temp folder because secret files may be
+read-only and yt-dlp writes cookies back, and the mode `0600` copy is removed
+with the folder. When unset, `<working directory>/cookies.txt` is used when
+present. A missing or unreadable explicitly-configured file only logs a
+warning (never the file contents) and the download proceeds without cookies.
+`YTDLP_PROXY` (optional) is passed to yt-dlp as `--proxy`; its credentials
+are redacted from every log and error, including the yt-dlp stderr tail. The
+proxy URL itself is passed in yt-dlp's process arguments, so anyone who can
+list processes on the host (`ps`, `/proc/<pid>/cmdline`) can see its
+credentials; on shared hosts prefer a credential-free proxy URL, for example
+a local proxy that injects auth. At
+API startup the log reports once whether cookies and proxy are configured,
+without values. Unset variables behave exactly as before (Termux).
 
 `STORAGE_MODE` is `"local"` or `"r2"`, settable through `POST /setup/config`
 or as an environment override like any other key. A missing or blank value
@@ -57,12 +82,13 @@ request, or stored file), the API generates one and persists it alongside the
 other values; an existing secret is never replaced, and restarts keep the
 saved value.
 
-The worker keys are `WORKER_PORT`, `DATABASE_URL`, `STORAGE_MODE`,
-`WORKER_SECRET`, `WORKER_CORS_ORIGIN`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, and `R2_BUCKET`. Both the API and the worker use the saved
-mode after setup: the API restarts after every config save, and the worker
-restarts (under the supervisor) whenever any saved key except `WORKER_SECRET`
-changes, which includes `STORAGE_MODE`.
+There is no separate worker process: downloads run in the API's own
+in-memory queue, one at a time, with the job timeout counted from when a job
+starts (waiting jobs never expire as failed). After every config save the
+API exits, so the saved mode takes effect on the next start. Restarting is
+automatic only under a supervisor (the Termux supervisor in `scripts/run.sh`
+or Docker `--restart`); a plain `npm run start:prod` run must be started
+again by hand.
 
 ## Local storage mode
 
@@ -85,7 +111,7 @@ timeout, then the finished file is copied to a temporary file inside `~/songs`
 and atomically renamed to its final name; the song is marked ready only after
 the rename, the download folder is cleaned up on success, failure, or abort,
 and local mode makes no R2 calls. Failures report one fixed safe message (see
-`PR_DESCRIPTION.md`); the full error stays in the worker log.
+`PR_DESCRIPTION.md`); the full error stays in the API log.
 
 A database row alone never means a local song is ready. When a file is
 missing, every play path (direct play, metadata play, playlist tracks, and
@@ -104,7 +130,7 @@ web page in scope.
 
 An admin (login plus the admin role) can see which song files use space and
 delete them to free it. Both routes live under `/admin`, are registered in
-`ApiModule` only (not `SetupModule` or the worker), and use the current
+`ApiModule` only (not `SetupModule`), and use the current
 storage mode the same way playback does. No schema changes.
 
 `GET /admin/songs` lists the current storage only and returns
@@ -212,30 +238,36 @@ but is generated when omitted). A supplied `DATABASE_URL` must pass
 `select 1`; database migrations then run before values are saved. The API
 responds with migration status, the effective `storageMode`, and
 `generatedKeys` (secret names only, never values), then exits cleanly after
-the response. Run it under `scripts/run.sh` or the Termux installer so it is
-restarted automatically. Setup-token authorization remains available for later
+the response. Run it under `scripts/run.sh`, the Termux installer, or Docker
+`--restart` so it is restarted automatically; under plain npm, rerun
+`npm run start:prod` yourself. Setup-token authorization remains available for later
 edits; protect the token as an administrator credential. `GET /setup/status`
 additionally reports `storageModes: ["local", "r2"]`, the modes this backend
 supports; older backends omit the field, which the app must treat as
 `"r2" only`.
 
-Updating either JWT secret invalidates existing JWTs. Updating `WORKER_SECRET`
-is read by the worker without a restart; the API restarts after config saves.
-Worker changes that affect its initialized dependencies cause a worker restart.
-Hosts with ephemeral filesystems (including Render) should provide secrets as
-environment variables so they survive restarts.
+Updating either JWT secret invalidates existing JWTs. After a config save
+the API exits; the Termux supervisor and Docker `--restart` bring it back
+automatically, while a plain npm run must be rerun with
+`npm run start:prod`. Hosts with ephemeral filesystems (including Render)
+should provide secrets as environment variables so they survive restarts.
 
 ## Termux install
 
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/refactor/single-service/scripts/install-termux.sh | BACKEND_BRANCH=refactor/single-service bash
 ```
 
-The installer installs dependencies, builds, then supervises the API and
-worker. The worker uses its in-memory queue and waits for database connectivity;
-no separate queue service is required. Use the printed LAN URL and one-time
+The installer clones the branch named by `BACKEND_BRANCH` (default
+`release/v4`); the command above sets it to the single-service branch so
+the installer and the checkout match.
+
+The installer installs dependencies, builds, then supervises the API.
+The API runs its in-memory download queue and waits for database
+connectivity; no separate queue service is required. Use the printed LAN URL
+and one-time
 setup token in the mobile app. If setup is incomplete and no token is printed,
 rerun the installer with `--reconfigure` to generate a new token (it also
 re-prompts for the database URL). Install the Termux:Boot Android app and rerun

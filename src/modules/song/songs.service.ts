@@ -3,7 +3,6 @@ import { PlaySongDto } from './dto/song.dto';
 import { PlayResponseDto, ResolvedPlayableSong, Song, toSongDto } from './dto/play-response.dto';
 import { SongCatalogService } from './song-catalog.service';
 import { ProcessJobData, SongJobsService } from './song-jobs.service';
-import { WorkerCallbackDto } from './dto/song.dto';
 import { SongStreamService } from './song-stream.service';
 import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
 import { normalizeString } from '../../shared/utils/string.utils';
@@ -66,14 +65,11 @@ export class SongsService {
     return this.songJobsService.getJobStatus(jobId, apiBaseUrl);
   }
 
-  handleWorkerCallback(dto: WorkerCallbackDto): void {
-    this.songJobsService.handleWorkerCallback(dto);
-  }
-
   /**
    * User correction: "this is the wrong song, use this YouTube link". The
-   * SAME row keeps its id (playlists/history intact); the worker downloads
-   * the new video and swaps youtube_id/r2_key/duration/match_source on it.
+   * SAME row keeps its id (playlists/history intact); the download processor
+   * downloads the new video and swaps youtube_id/r2_key/duration/match_source
+   * on it.
    */
   async correctSong(
     songId: string,
@@ -154,7 +150,7 @@ export class SongsService {
     return { type: 'job', jobId: job.youtubeId };
   }
 
-  /** Rebuild worker job data from a stored song row for re-downloads. */
+  /** Rebuild job data from a stored song row for re-downloads. */
   private rebuildJobData(song: Song): ProcessJobData {
     const artistName = (song.artists ?? []).map((a) => a.name).join(', ');
     return {

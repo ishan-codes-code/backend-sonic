@@ -65,6 +65,80 @@ describe('R2Service.fileExists', () => {
 
     await expect(service.fileExists('songs/abc.m4a')).rejects.toBe(err);
   });
+
+  it('passes abortSignal to send when one is given', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const service = createService(send);
+    const controller = new AbortController();
+
+    await expect(
+      service.fileExists('songs/abc.m4a', controller.signal),
+    ).resolves.toBe(true);
+    expect(send.mock.calls[0][1]).toEqual({
+      abortSignal: controller.signal,
+    });
+  });
+
+  it('sends without options when no signal is given', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const service = createService(send);
+
+    await expect(service.fileExists('songs/abc.m4a')).resolves.toBe(true);
+    expect(send.mock.calls[0].length).toBe(1);
+  });
+
+  it('still returns false on not-found when a signal is given', async () => {
+    const send = jest
+      .fn()
+      .mockRejectedValue({ $metadata: { httpStatusCode: 404 } });
+    const service = createService(send);
+    const controller = new AbortController();
+
+    await expect(
+      service.fileExists('songs/missing.m4a', controller.signal),
+    ).resolves.toBe(false);
+  });
+
+  it('rejects as abort, never false, when aborted while pending', async () => {
+    const send = jest.fn().mockImplementation(
+      (_command: any, options: any) =>
+        new Promise((_resolve, reject) => {
+          options.abortSignal.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    );
+    const service = createService(send);
+    const controller = new AbortController();
+
+    const pending = service.fileExists('songs/abc.m4a', controller.signal);
+    controller.abort();
+
+    const err = await pending.then(
+      () => null,
+      (e: any) => e,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).name).toBe('AbortError');
+  });
+
+  it('rejects as abort without sending when the signal is already aborted', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const service = createService(send);
+    const controller = new AbortController();
+    controller.abort();
+
+    const err = await service
+      .fileExists('songs/abc.m4a', controller.signal)
+      .then(
+        () => null,
+        (e: any) => e,
+      );
+    expect((err as any)?.name).toBe('AbortError');
+    expect(send).not.toHaveBeenCalled();
+  });
 });
 
 describe('R2Service.listAllKeys', () => {

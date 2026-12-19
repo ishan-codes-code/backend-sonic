@@ -38,15 +38,11 @@ const DEFAULTS: Record<string, string | undefined> = {
   JWT_REFRESH_EXPIRES_IN: '30d',
   JWT_PLAYBACK_SECRET: undefined,
   YOUTUBE_API_KEY: undefined,
-  WORKER_URL: 'http://localhost:3001',
-  WORKER_SECRET: undefined,
   WORKER_STREAM_SECRET: undefined,
   WORKER_STREAM_URL: undefined,
   SONIC_WEB_URL: SONIC_WEB_URL_DEFAULT,
   SONIC_WEB_SYNC_DEBOUNCE_MS: SONIC_WEB_SYNC_DEBOUNCE_MS_DEFAULT,
   API_CORS_ORIGIN: undefined,
-  WORKER_PORT: '3001',
-  WORKER_CORS_ORIGIN: undefined,
   R2_ACCOUNT_ID: undefined,
   R2_ACCESS_KEY: undefined,
   R2_SECRET_KEY: undefined,
@@ -56,6 +52,7 @@ const DEFAULTS: Record<string, string | undefined> = {
   YOUTUBE_API_KEY_PROD: undefined,
   CLOUDFLARE_ACCOUNT_ID: undefined,
   YTDLP_COOKIES_PATH: undefined,
+  YTDLP_PROXY: undefined,
   USE_WS_DB: undefined,
   NODE_ENV: undefined,
   TERMUX_PREFIX: undefined,
@@ -83,6 +80,28 @@ export function getRuntimeConfigPath(): string {
     process.cwd(),
     process.env.CONFIG_PATH || './data/config.json',
   );
+}
+
+/**
+ * Fallback cookies file when YTDLP_COOKIES_PATH is unset:
+ * `<working directory>/cookies.txt`. Shared by the downloader and the API
+ * startup log so both agree on what "cookies configured" means.
+ */
+export function getDefaultYtDlpCookiesPath(): string {
+  return resolve(process.cwd(), 'cookies.txt');
+}
+
+/**
+ * One-line startup summary of yt-dlp auth. Takes only booleans, so cookie
+ * paths and proxy credentials cannot leak into the log.
+ */
+export function describeYtDlpAuthStatus(
+  cookiesConfigured: boolean,
+  proxyConfigured: boolean,
+): string {
+  const cookies = cookiesConfigured ? 'configured' : 'not configured';
+  const proxy = proxyConfigured ? 'configured' : 'not configured';
+  return `yt-dlp auth: cookies ${cookies}, proxy ${proxy}.`;
 }
 
 function readConfigFile(configPath: string): Record<string, unknown> {
@@ -208,7 +227,6 @@ export function loadRuntimeConfig(
       'JWT_ACCESS_SECRET',
       'JWT_REFRESH_SECRET',
       'JWT_HISTORY_SECRET',
-      'WORKER_SECRET',
     ] as const;
     const missing = secrets.filter(
       (key) => !process.env[key] && !fileConfig[key],

@@ -1,18 +1,18 @@
 import { HttpStatus } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
-import { localSongFileExists } from '../../../infrastructure/storage/local-storage';
-import { SongStreamService } from '../../../modules/song/song-stream.service';
+import { localSongFileExists } from '../../infrastructure/storage/local-storage';
+import { SongStreamService } from './song-stream.service';
 import {
   DOWNLOAD_FAILED_GENERAL,
   DOWNLOAD_FAILED_TIMEOUT,
   DOWNLOAD_FAILED_UNAVAILABLE,
-} from '../../../modules/song/song-job.constants';
+} from './song-job.constants';
 import {
   isUniqueViolation,
   SongProcessorService,
 } from './song-processor.service';
 
-jest.mock('../../../infrastructure/storage/local-storage', () => ({
+jest.mock('../../infrastructure/storage/local-storage', () => ({
   localSongFileExists: jest.fn(),
   parseLocalR2Key: jest.fn(),
 }));
@@ -58,8 +58,6 @@ function createService(deps: {
     songCatalogService as any,
     songStreamService as any,
     artistService as any,
-    {} as any,
-    {} as any,
   );
   return {
     service,
@@ -290,7 +288,7 @@ describe('SongProcessorService local mode', () => {
 });
 
 describe('SongProcessorService retry after failure', () => {
-  it('GET status reports failed until a new POST clears it and queues again', async () => {
+  it('status reports failed until a new job request clears it and queues again', async () => {
     const { service } = createService({
       // Keep the background job quiet: file already exists so it exits early.
       findByYoutubeId: jest.fn().mockResolvedValue({
@@ -813,6 +811,88 @@ describe('SongProcessorService replace timeout', () => {
       status: 'failed',
       message: DOWNLOAD_FAILED_TIMEOUT,
     });
+  });
+
+  it('rejects as abort when a pending storage check is aborted', async () => {
+    const abortError = () => {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      return err;
+    };
+    const { service, songFilesService, songStreamService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockImplementation(
+        (_key: string, signal?: AbortSignal) =>
+          new Promise((_resolve, reject) => {
+            if (signal?.aborted) {
+              reject(abortError());
+              return;
+            }
+            signal?.addEventListener('abort', () => reject(abortError()), {
+              once: true,
+            });
+          }),
+      ),
+    });
+    const controller = new AbortController();
+
+    const pending = (service as any).processJob(JOB, controller.signal);
+    await sleep(10);
+    controller.abort();
+    const err = await pending.then(
+      () => null,
+      (e: any) => e,
+    );
+
+    expect((err as any)?.name).toBe('AbortError');
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
+    expect(songStreamService.songFileExists).toHaveBeenCalledWith(
+      'songs/vid123.m4a',
+      controller.signal,
+    );
+  });
+
+  it('holds the queue slot until the aborted storage check settles', async () => {
+    const { service, songFilesService } = createService({
+      findByYoutubeId: jest.fn().mockResolvedValue({
+        id: 'song-id',
+        youtubeId: 'vid123',
+        r2Key: 'songs/vid123.m4a',
+      }),
+      songFileExists: jest.fn().mockImplementation(
+        (_key: string, signal?: AbortSignal) =>
+          new Promise((_resolve, reject) => {
+            const settle = () =>
+              setTimeout(() => {
+                const err = new Error('aborted');
+                err.name = 'AbortError';
+                reject(err);
+              }, 120);
+            if (signal?.aborted) {
+              settle();
+              return;
+            }
+            signal?.addEventListener('abort', settle, { once: true });
+          }),
+      ),
+    });
+    (service as any).JOB_TIMEOUT_MS = 20;
+
+    await service.handle({ ...JOB });
+    // Timeout fired at 20ms; the cancelled check settles at ~140ms.
+    await sleep(60);
+    expect(service.getQueueStatus('vid123')).toEqual({ status: 'active' });
+
+    await sleep(220);
+    expect(service.getQueueStatus('vid123')).toEqual({
+      status: 'failed',
+      message: DOWNLOAD_FAILED_TIMEOUT,
+    });
+    expect(songFilesService.downloadAudio).not.toHaveBeenCalled();
   });
 
   it('completes when the timeout fires during cleanup after the swap committed', async () => {

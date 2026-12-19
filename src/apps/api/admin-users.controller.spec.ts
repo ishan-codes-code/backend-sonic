@@ -2,7 +2,6 @@ import { AdminUsersController } from './admin-users.controller';
 import { AdminUsersService } from './admin-users.service';
 import { ApiModule } from './api.module';
 import { SetupModule } from './setup.module';
-import { WorkerModule } from '../worker/worker.module';
 import { AdminGuard } from '../../infrastructure/common/guards/admin.guard';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
 
@@ -55,7 +54,7 @@ describe('AdminUsersController route wiring', () => {
     expect(Reflect.getMetadata('path', AdminUsersController)).toBe('admin');
   });
 
-  it('is registered in ApiModule only, not SetupModule or the worker', () => {
+  it('is registered in ApiModule only, not SetupModule', () => {
     const apiControllers = Reflect.getMetadata(
       'controllers',
       ApiModule,
@@ -64,13 +63,8 @@ describe('AdminUsersController route wiring', () => {
       'controllers',
       SetupModule,
     ) as unknown[];
-    const workerControllers = Reflect.getMetadata(
-      'controllers',
-      WorkerModule,
-    ) as unknown[];
     expect(apiControllers).toContain(AdminUsersController);
     expect(setupControllers).not.toContain(AdminUsersController);
-    expect(workerControllers).not.toContain(AdminUsersController);
   });
 
   it('registers the service in ApiModule', () => {

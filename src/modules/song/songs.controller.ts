@@ -4,7 +4,6 @@ import {
   Controller,
   Get,
   Headers,
-  HttpCode,
   HttpStatus,
   Logger,
   Param,
@@ -12,13 +11,12 @@ import {
   Post,
   Req,
   Res,
-  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { SongsService } from './songs.service';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
-import { CorrectSongDto, PlaySongDto, WorkerCallbackDto } from './dto/song.dto';
+import { CorrectSongDto, PlaySongDto } from './dto/song.dto';
 import { ConfigService } from '@nestjs/config';
 import { PlaybackSessionService } from '../playback-session/playback-session.service';
 import { GetCurrentUser } from '../../infrastructure/common/decorators/get-current-user.decorator';
@@ -103,31 +101,6 @@ export class SongsController {
     const result = await this.songsService.correctSong(id, dto.url);
     res.status(result.changed ? HttpStatus.CREATED : HttpStatus.OK);
     return result;
-  }
-
-  /**
-   * POST /song/worker-callback
-   *
-   * Internal-only endpoint. The Worker POSTs here when a processing job
-   * finishes (completed or failed). Protected by the shared WORKER_SECRET
-   * header — no JWT guard since this is a service-to-service call.
-   */
-  @Post('worker-callback')
-  @HttpCode(HttpStatus.OK)
-  workerCallback(
-    @Headers('x-worker-secret') secret: string | undefined,
-    @Body() dto: WorkerCallbackDto,
-  ) {
-    const expected = this.configService.get<string>('WORKER_SECRET');
-    if (!secret || secret !== expected) {
-      throw new UnauthorizedException('Invalid worker secret');
-    }
-
-    this.logger.log(
-      `Worker callback received: youtubeId=${dto.youtubeId} status=${dto.status}`,
-    );
-    this.songsService.handleWorkerCallback(dto);
-    return { received: true };
   }
 
   /**

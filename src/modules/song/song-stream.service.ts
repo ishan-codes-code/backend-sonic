@@ -65,11 +65,17 @@ export class SongStreamService implements OnModuleDestroy {
    * calls); R2 mode issues a HeadObject (true on success, false only on
    * confirmed not-found, anything else rethrown). No caching.
    */
-  async songFileExists(r2Key: string): Promise<boolean> {
+  async songFileExists(
+    r2Key: string,
+    abortSignal?: AbortSignal,
+  ): Promise<boolean> {
+    abortSignal?.throwIfAborted();
     if (this.isLocalMode()) {
       return localSongFileExists(r2Key);
     }
-    return this.r2Service.fileExists(r2Key);
+    return abortSignal
+      ? this.r2Service.fileExists(r2Key, abortSignal)
+      : this.r2Service.fileExists(r2Key);
   }
 
   // ─── Internal helpers ───────────────────────────────────────────────────

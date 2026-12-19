@@ -10,16 +10,14 @@ import {
   DOWNLOAD_FAILED_WRONG_AUDIO,
   DOWNLOAD_FAILURE_MESSAGES,
   JOB_TIMEOUT_MS,
-  PENDING_JOB_EXPIRY_MS,
   classifyDownloadError,
   isDownloadFailureMessage,
   toSafeFailureMessage,
 } from './song-job.constants';
 
 describe('song job limits', () => {
-  it('expires a pending job 30s after the 180s job limit', () => {
+  it('keeps the 180s job limit counted from when a job starts', () => {
     expect(JOB_TIMEOUT_MS).toBe(180_000);
-    expect(PENDING_JOB_EXPIRY_MS).toBe(210_000);
   });
 });
 

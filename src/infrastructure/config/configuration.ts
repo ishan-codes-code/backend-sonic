@@ -15,7 +15,7 @@ export default () => {
       bucket: runtime.R2_BUCKET,
     },
     storage: {
-      // Effective mode shared by the API and worker. Missing, blank, or
+      // Effective mode for downloads and playback. Missing, blank, or
       // invalid values behave as "r2"; an invalid value additionally keeps
       // setup required (see setup-requirements) until it is fixed.
       mode: runtime.STORAGE_MODE === 'local' ? 'local' : 'r2',
@@ -28,10 +28,8 @@ export default () => {
       refreshExpiresIn: runtime.JWT_REFRESH_EXPIRES_IN || '30d',
     },
     worker: {
-      secret: runtime.WORKER_SECRET,
       streamSecret: runtime.WORKER_STREAM_SECRET,
       streamUrl: runtime.WORKER_STREAM_URL,
-      url: runtime.WORKER_URL,
     },
   };
 };

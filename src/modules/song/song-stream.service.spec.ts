@@ -85,6 +85,47 @@ describe('SongStreamService.songFileExists', () => {
     r2Service.fileExists.mockRejectedValueOnce(failure);
     await expect(service.songFileExists('songs/a.m4a')).rejects.toBe(failure);
   });
+
+  it('r2 mode forwards the abort signal to R2Service.fileExists', async () => {
+    const { service, r2Service } = createService('r2');
+    r2Service.fileExists.mockResolvedValue(true);
+    const controller = new AbortController();
+
+    await expect(
+      service.songFileExists('songs/a.m4a', controller.signal),
+    ).resolves.toBe(true);
+    expect(r2Service.fileExists).toHaveBeenCalledWith(
+      'songs/a.m4a',
+      controller.signal,
+    );
+  });
+
+  it('propagates an abort from the R2 check instead of returning false', async () => {
+    const { service, r2Service } = createService('r2');
+    const abort = new Error('aborted');
+    abort.name = 'AbortError';
+    r2Service.fileExists.mockRejectedValue(abort);
+
+    await expect(
+      service.songFileExists('songs/a.m4a', new AbortController().signal),
+    ).rejects.toBe(abort);
+  });
+
+  it('local mode rejects as abort when the signal is already aborted', async () => {
+    const { service, r2Service } = createService('local');
+    const controller = new AbortController();
+    controller.abort();
+
+    const err = await service
+      .songFileExists('songs/a.m4a', controller.signal)
+      .then(
+        () => null,
+        (e: any) => e,
+      );
+    expect((err as any)?.name).toBe('AbortError');
+    expect(localSongFileExists).not.toHaveBeenCalled();
+    expect(r2Service.fileExists).not.toHaveBeenCalled();
+  });
 });
 
 describe('SongStreamService.getCachedOrFreshUrl', () => {

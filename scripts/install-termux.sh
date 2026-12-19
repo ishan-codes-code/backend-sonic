@@ -45,10 +45,14 @@ if [[ ! -d "$REPO/.git" ]]; then
   run_step 'Cloning backend-sonic' \
     git clone --branch "$BACKEND_BRANCH" https://github.com/ishan-codes-code/backend-sonic.git "$REPO"
 else
-  if [[ -f "$REPO/logs/supervisor.pid" ]]; then
-    "$REPO/scripts/run.sh" stop
-  fi
+  # Always stop first: run.sh stop also kills orphaned API and worker
+  # processes from a previous install, even without a pid file.
+  "$REPO/scripts/run.sh" stop
   run_step 'Updating backend-sonic' bash -c 'cd "$1" && git fetch origin "$2" && git checkout "$2" && git pull --ff-only' _ "$REPO" "$BACKEND_BRANCH"
+  # The stop above ran the pre-update supervisor; run the new stop as well so
+  # any stragglers (orphaned old API/worker processes, stale pid file) are
+  # gone before the new supervisor starts.
+  "$REPO/scripts/run.sh" stop
 fi
 
 if [[ "$RECONFIGURE" -eq 1 ]]; then
@@ -62,7 +66,7 @@ mkdir -p "$HOME/.gyp" &&
   printf "{'variables': {'android_ndk_path': ''}}\n" >"$HOME/.gyp/include.gypi"
 run_step 'Installing Node.js dependencies' npm ci --ignore-scripts
 run_step 'Rebuilding bcrypt for Termux' npm rebuild bcrypt
-run_step 'Building API and worker' npm run build
+run_step 'Building API' npm run build
 
 mkdir -p "$REPO/logs" "$REPO/data"
 
@@ -182,7 +186,7 @@ elif [[ "$health_body" == *'"setupRequired":true'* ]]; then
   printf 'Rerun the installer with --reconfigure to generate a new token:\n'
   printf '  curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/%s/scripts/install-termux.sh | bash -s -- --reconfigure\n' "$BACKEND_BRANCH"
 fi
-printf 'Logs: %s/logs/ (supervisor restarts API and worker after exits).\n' "$REPO"
+printf 'Logs: %s/logs/ (supervisor restarts the API after exits).\n' "$REPO"
 }
 
 main "$@"
