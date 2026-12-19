@@ -301,7 +301,7 @@ export class SongProcessorService {
     let song = await this.songCatalogService.findByYoutubeId(youtubeId);
 
     if (song?.r2Key) {
-      const exists = await this.songFileExistsOrThrow(song.r2Key);
+      const exists = await this.songFileExistsOrThrow(song.r2Key, signal);
       if (exists) {
         this.logger.log(`Song already available for youtubeId=${youtubeId}`);
         return;
@@ -373,7 +373,7 @@ export class SongProcessorService {
       );
     }
 
-    const exists = await this.songFileExistsOrThrow(song.r2Key!);
+    const exists = await this.songFileExistsOrThrow(song.r2Key!, signal);
 
     if (!exists) {
       throw new Error(`Storage file missing after upload for r2Key=${song.r2Key}`);
@@ -407,7 +407,7 @@ export class SongProcessorService {
 
     // Idempotent retry: already swapped and the file is there.
     if (target.youtubeId === youtubeId && target.r2Key) {
-      const exists = await this.songFileExistsOrThrow(target.r2Key);
+      const exists = await this.songFileExistsOrThrow(target.r2Key, signal);
       if (exists) {
         this.logger.log(`Correction already applied for songId=${target.id}`);
         return;
@@ -430,7 +430,7 @@ export class SongProcessorService {
 
     // Fatal check BEFORE the swap: a missing file must fail the job while
     // the row and the old audio are still intact.
-    const exists = await this.songFileExistsOrThrow(result.r2Key);
+    const exists = await this.songFileExistsOrThrow(result.r2Key, signal);
     if (!exists) {
       throw new Error(
         `Storage file missing after upload for r2Key=${result.r2Key}`,
@@ -495,10 +495,18 @@ export class SongProcessorService {
    * classifier reports storage trouble instead of a generic download failure.
    * The original error is preserved as the cause for the service log.
    */
-  private async songFileExistsOrThrow(r2Key: string): Promise<boolean> {
+  private async songFileExistsOrThrow(
+    r2Key: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     try {
-      return await this.songStreamService.songFileExists(r2Key);
+      return signal
+        ? await this.songStreamService.songFileExists(r2Key, signal)
+        : await this.songStreamService.songFileExists(r2Key);
     } catch (err) {
+      // An aborted check rejects as the abort, never as a storage failure
+      // and never as false; the caller stays awaited until it settles.
+      if (signal?.aborted) throw err;
       throw new Error(
         `Storage check failed: ${err instanceof Error ? err.message : String(err)}`,
         { cause: err },

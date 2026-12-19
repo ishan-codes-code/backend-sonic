@@ -180,6 +180,12 @@ The service listens on `PORT` (default `3000`). Check it with
 before `db:push` and `start:prod`, since both read it. To stop a plain npm
 run, stop the process in its terminal (Ctrl-C).
 
+The service exits on purpose after a setup or storage save so the new
+configuration takes effect. A plain npm run has no supervisor to bring it
+back, so start it again with `npm run start:prod` after a save. Automatic
+restart needs a supervisor: the Termux supervisor (`scripts/run.sh`) and
+Docker `--restart` provide it.
+
 ## 5. First-time setup in the app
 
 1. Start the service (section 3 or 4) and open the Sonic Jam app.

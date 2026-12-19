@@ -191,26 +191,36 @@ export const STAGED_COOKIES_FILENAME = 'cookies.txt';
  */
 export function redactProxyUrl(proxy: string): string {
   const schemeEnd = proxy.indexOf('://');
-  const authority = schemeEnd < 0 ? proxy : proxy.slice(schemeEnd + 3);
+  const start = schemeEnd < 0 ? 0 : schemeEnd + 3;
+  const rest = proxy.slice(start);
+  // The authority ends at the first '/', '?' or '#'; an '@' past that
+  // point is path/query/fragment data, never a userinfo delimiter.
+  let authorityEnd = rest.length;
+  for (const sep of ['/', '?', '#']) {
+    const idx = rest.indexOf(sep);
+    if (idx >= 0 && idx < authorityEnd) authorityEnd = idx;
+  }
+  const authority = rest.slice(0, authorityEnd);
   // The last '@' fails safe: a raw '@' inside the password still redacts
   // fully, and the worst case is over-redacting the host, never a leak.
   const at = authority.lastIndexOf('@');
   if (at <= 0) return proxy;
-  // Only redact when '@' sits in the authority, not in the path.
-  const slash = authority.indexOf('/');
-  if (slash >= 0 && slash < at) return proxy;
-  const prefix = schemeEnd < 0 ? '' : proxy.slice(0, schemeEnd + 3);
-  return `${prefix}***${authority.slice(at)}`;
+  return `${proxy.slice(0, start)}***${rest.slice(at)}`;
 }
 
 /** Extract the userinfo part of a proxy URL, when it carries credentials. */
 function getProxyUserinfo(proxy: string): string | undefined {
   const schemeEnd = proxy.indexOf('://');
-  const authority = schemeEnd < 0 ? proxy : proxy.slice(schemeEnd + 3);
+  const rest = schemeEnd < 0 ? proxy : proxy.slice(schemeEnd + 3);
+  // Same authority boundary as redactProxyUrl: first '/', '?' or '#'.
+  let authorityEnd = rest.length;
+  for (const sep of ['/', '?', '#']) {
+    const idx = rest.indexOf(sep);
+    if (idx >= 0 && idx < authorityEnd) authorityEnd = idx;
+  }
+  const authority = rest.slice(0, authorityEnd);
   const at = authority.lastIndexOf('@');
   if (at <= 0) return undefined;
-  const slash = authority.indexOf('/');
-  if (slash >= 0 && slash < at) return undefined;
   return authority.slice(0, at);
 }
 
@@ -597,10 +607,15 @@ export class SongFilesService implements OnModuleInit {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'ignore', 'pipe'],
     });
+    const proxy = this.configService.get<string>('YTDLP_PROXY');
+    // Rolling buffer keeps the visible tail plus headroom for one whole
+    // proxy URL, so redaction at close still sees complete credentials
+    // even when the visible cut would land inside the userinfo. Memory
+    // stays bounded by the tail plus the configured proxy length.
+    const bufferLimit = MAX_YTDLP_STDERR_TAIL + (proxy?.length ?? 0);
     let stderrTail = '';
     child.stderr?.on('data', (chunk) => {
-      stderrTail =
-        `${stderrTail}${chunk.toString()}`.slice(-MAX_YTDLP_STDERR_TAIL);
+      stderrTail = `${stderrTail}${chunk.toString()}`.slice(-bufferLimit);
     });
     child.stderr?.on('error', () => {});
     return new Promise<void>((resolve, reject) => {
@@ -639,10 +654,11 @@ export class SongFilesService implements OnModuleInit {
           }
           const outcome =
             code === null ? `signal ${closeSignal}` : `code ${code}`;
-          const tail = redactProxyCredentials(
-            stderrTail.trim(),
-            this.configService.get<string>('YTDLP_PROXY'),
-          );
+          // Redact the whole rolling buffer first, then slice so the
+          // visible tail stays within MAX_YTDLP_STDERR_TAIL.
+          const tail = redactProxyCredentials(stderrTail, proxy)
+            .trim()
+            .slice(-MAX_YTDLP_STDERR_TAIL);
           reject(
             new Error(
               tail

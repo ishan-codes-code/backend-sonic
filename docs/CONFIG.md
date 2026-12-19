@@ -56,7 +56,11 @@ with the folder. When unset, `<working directory>/cookies.txt` is used when
 present. A missing or unreadable explicitly-configured file only logs a
 warning (never the file contents) and the download proceeds without cookies.
 `YTDLP_PROXY` (optional) is passed to yt-dlp as `--proxy`; its credentials
-are redacted from every log and error, including the yt-dlp stderr tail. At
+are redacted from every log and error, including the yt-dlp stderr tail. The
+proxy URL itself is passed in yt-dlp's process arguments, so anyone who can
+list processes on the host (`ps`, `/proc/<pid>/cmdline`) can see its
+credentials; on shared hosts prefer a credential-free proxy URL, for example
+a local proxy that injects auth. At
 API startup the log reports once whether cookies and proxy are configured,
 without values. Unset variables behave exactly as before (Termux).
 
@@ -80,8 +84,11 @@ saved value.
 
 There is no separate worker process: downloads run in the API's own
 in-memory queue, one at a time, with the job timeout counted from when a job
-starts (waiting jobs never expire as failed). The API restarts after every
-config save, so the saved mode takes effect immediately.
+starts (waiting jobs never expire as failed). After every config save the
+API exits, so the saved mode takes effect on the next start. Restarting is
+automatic only under a supervisor (the Termux supervisor in `scripts/run.sh`
+or Docker `--restart`); a plain `npm run start:prod` run must be started
+again by hand.
 
 ## Local storage mode
 
@@ -231,15 +238,18 @@ but is generated when omitted). A supplied `DATABASE_URL` must pass
 `select 1`; database migrations then run before values are saved. The API
 responds with migration status, the effective `storageMode`, and
 `generatedKeys` (secret names only, never values), then exits cleanly after
-the response. Run it under `scripts/run.sh` or the Termux installer so it is
-restarted automatically. Setup-token authorization remains available for later
+the response. Run it under `scripts/run.sh`, the Termux installer, or Docker
+`--restart` so it is restarted automatically; under plain npm, rerun
+`npm run start:prod` yourself. Setup-token authorization remains available for later
 edits; protect the token as an administrator credential. `GET /setup/status`
 additionally reports `storageModes: ["local", "r2"]`, the modes this backend
 supports; older backends omit the field, which the app must treat as
 `"r2" only`.
 
-Updating either JWT secret invalidates existing JWTs. The API restarts
-after config saves. Hosts with ephemeral filesystems (including Render)
+Updating either JWT secret invalidates existing JWTs. After a config save
+the API exits; the Termux supervisor and Docker `--restart` bring it back
+automatically, while a plain npm run must be rerun with
+`npm run start:prod`. Hosts with ephemeral filesystems (including Render)
 should provide secrets as environment variables so they survive restarts.
 
 ## Termux install

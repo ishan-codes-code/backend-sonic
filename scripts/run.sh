@@ -46,7 +46,7 @@ is_our_node() {
   [ "$pid" -eq "$$" ] 2>/dev/null && return 1
   _argv0_argv1 "$pid"
   case "$_a0" in node|*/node) ;; *) return 1;; esac
-  case "$_a1" in *dist/apps/*) ;; *) return 1;; esac
+  case "$_a1" in "$ROOT"/dist/apps/*|dist/apps/*) ;; *) return 1;; esac
   [ "$(readlink "/proc/$pid/cwd" 2>/dev/null || true)" = "$ROOT" ]
 }
 

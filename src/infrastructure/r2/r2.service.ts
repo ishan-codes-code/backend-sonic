@@ -77,15 +77,26 @@ export class R2Service {
    * Single shared storage-existence check. Takes an r2Key, contacts R2 with
    * HeadObject (no caching, no signing). Returns true when the object exists,
    * false only on confirmed not-found (404/NotFound). Any other error (auth,
-   * network, timeout, 5xx) is rethrown and must never become false.
+   * network, timeout, 5xx) is rethrown and must never become false. When an
+   * abortSignal is given it is passed to the send call, so aborting rejects
+   * promptly as an abort instead of settling as false.
    */
-  async fileExists(key: string): Promise<boolean> {
+  async fileExists(key: string, abortSignal?: AbortSignal): Promise<boolean> {
+    abortSignal?.throwIfAborted();
     try {
-      await this.s3.send(
-        new HeadObjectCommand({ Bucket: this.bucketName, Key: key }),
-      );
+      const command = new HeadObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+      });
+      if (abortSignal) {
+        await this.s3.send(command, { abortSignal });
+      } else {
+        await this.s3.send(command);
+      }
       return true;
     } catch (err: any) {
+      // An aborted check rejects as the abort; it is never not-found.
+      if (abortSignal?.aborted) throw err;
       if (isR2NotFound(err)) return false;
       throw err;
     }

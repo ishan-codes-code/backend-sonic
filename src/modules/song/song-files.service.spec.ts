@@ -537,6 +537,8 @@ describe('yt-dlp cookies staging', () => {
 });
 
 describe('proxy credential redaction', () => {
+  const itPosix = process.platform === 'win32' ? it.skip : it;
+
   it('redacts userinfo from a full proxy URL', () => {
     expect(redactProxyUrl('http://user:pass@proxy.example.com:8080')).toBe(
       'http://***@proxy.example.com:8080',
@@ -557,10 +559,37 @@ describe('proxy credential redaction', () => {
       'http://proxy.example.com:8080',
     );
     expect(redactProxyUrl('http://host/path@x')).toBe('http://host/path@x');
+    expect(redactProxyUrl('http://host:8080?next=a@b')).toBe(
+      'http://host:8080?next=a@b',
+    );
+    expect(redactProxyUrl('http://host#frag@x')).toBe('http://host#frag@x');
+    expect(redactProxyUrl('http://host/path?query=a@b#frag@c')).toBe(
+      'http://host/path?query=a@b#frag@c',
+    );
+  });
+
+  it('redacts userinfo while keeping @ in the path, query and fragment', () => {
+    expect(
+      redactProxyUrl('http://user:pass@host:8080/pa@th?x=a@b#fr@g'),
+    ).toBe('http://***@host:8080/pa@th?x=a@b#fr@g');
+    expect(redactProxyUrl('user:pass@host:8080/pa@th')).toBe(
+      '***@host:8080/pa@th',
+    );
+  });
+
+  it('redacts credentials from text without touching @ outside the authority', () => {
+    const proxy = 'http://bot:secret@proxy.example.com:8080';
+    const text = `via ${proxy} then http://other.example/pa@th?x=a@b`;
+
+    const redacted = redactProxyCredentials(text, proxy);
+
+    expect(redacted).not.toContain('secret');
+    expect(redacted).toContain('http://***@proxy.example.com:8080');
+    expect(redacted).toContain('http://other.example/pa@th?x=a@b');
   });
 
   it('redacts the configured proxy wherever it appears in text', () => {
-    const proxy = 'http://user:p@ss.*+?@proxy.example.com:8080';
+    const proxy = 'http://user:p@ss.*+@proxy.example.com:8080';
     const text =
       `ERROR: unable to connect via proxy ${proxy}\n` +
       `caused by ConnectTimeoutError (proxy ${proxy})`;
@@ -568,7 +597,7 @@ describe('proxy credential redaction', () => {
     const redacted = redactProxyCredentials(text, proxy);
 
     expect(redacted).not.toContain('user');
-    expect(redacted).not.toContain('p@ss.*+?');
+    expect(redacted).not.toContain('p@ss.*+');
     expect(redacted).toContain('http://***@proxy.example.com:8080');
   });
 
@@ -591,7 +620,7 @@ describe('proxy credential redaction', () => {
     expect(redactProxyCredentials(text, '')).toBe(text);
   });
 
-  it('execYtDlp failure messages never carry proxy credentials', async () => {
+  itPosix('execYtDlp failure messages never carry proxy credentials', async () => {
     // Real launcher, fake executable: stderr echoes the proxy URL the way
     // yt-dlp does, and the tail in the failure must come out redacted.
     const fsExtra = jest.requireActual('fs-extra') as typeof fs;
@@ -621,6 +650,42 @@ describe('proxy credential redaction', () => {
       expect(err.message).toContain('yt-dlp failed (code 1)');
       expect(err.message).not.toContain('hunter2');
       expect(err.message).not.toContain('bot:hunter2');
+      expect(err.message).toContain('http://***@proxy.example.com:8080');
+    } finally {
+      await fsExtra.remove(script).catch(() => {});
+    }
+  });
+
+  itPosix('execYtDlp redacts credentials when the tail cut lands inside userinfo', async () => {
+    // Padding sized so an 8192-char raw tail would start inside the
+    // userinfo ('nter2@...'); redaction must run before that slice.
+    const fsExtra = jest.requireActual('fs-extra') as typeof fs;
+    const proxy = 'http://bot:hunter2@proxy.example.com:8080';
+    const padding = 'x'.repeat(8192 - (proxy.length - 13));
+    const service = createService({
+      TERMUX_PREFIX: undefined,
+      YTDLP_PROXY: proxy,
+    });
+    const script = path.join(
+      os.tmpdir(),
+      `sonic-fake-ytdlp-tailcut-${Date.now()}-${process.pid}.sh`,
+    );
+    fsExtra.writeFileSync(
+      script,
+      '#!/bin/sh\n' +
+        `printf '%s' '${padding}${proxy}' >&2\n` +
+        'exit 1\n',
+    );
+    fsExtra.chmodSync(script, 0o755);
+    (service as any).ytDlpWrap = { getBinaryPath: () => script };
+    try {
+      const err = await (service as any).execYtDlp(['dummy-arg']).then(
+        () => null,
+        (e: Error) => e,
+      );
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).not.toContain('hunter2');
+      expect(err.message).not.toContain('nter2');
       expect(err.message).toContain('http://***@proxy.example.com:8080');
     } finally {
       await fsExtra.remove(script).catch(() => {});
