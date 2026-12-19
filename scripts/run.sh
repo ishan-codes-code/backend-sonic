@@ -55,7 +55,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --services)
       if [[ $# -lt 2 ]]; then
-        printf '--services needs a value: api, worker, or both.\n' >&2
+        printf '%s\n' '--services needs a value: api, worker, or both.' >&2
         usage
         exit 1
       fi

@@ -379,7 +379,10 @@ set in the environment wins over the file, is reported as environment-locked
 by `GET /setup/status`, and cannot be changed in the wizard. On a
 worker-only host there is no setup wizard: provide the worker's values via
 its environment/`.env` or by editing its own `data/config.json` directly
-(same key names), then restart the worker.
+(same key names), then restart the worker. Note that shell `export`s only
+last for the current shell session (and processes started from it); to
+survive a reboot, save the settings in `~/backend-sonic/.env` or
+`data/config.json` on the worker host.
 
 **Auto-generated secrets (API only).** When unset, the API generates
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_HISTORY_SECRET`, and
@@ -500,9 +503,12 @@ Use `r2` mode (local mode cannot cross machines, section 8).
   environment (section 7).
 - **Worker host** (Termux choice `2`, npm, or Docker): same `DATABASE_URL`,
   same `WORKER_SECRET`, `STORAGE_MODE=r2` with the same R2 keys — via its
-  environment/`.env`, or in its `data/config.json` (on Termux, export them
-  or write `~/backend-sonic/data/config.json` so the boot-started
-  supervisor inherits them). The worker must be able to reach
+  environment/`.env`, or in its `data/config.json`. On Termux, shell
+  `export`s last only for the current shell session (and processes started
+  from it) — they do not survive a reboot or reach the boot-started
+  supervisor. For reboot startup, save the settings in
+  `~/backend-sonic/.env` or `~/backend-sonic/data/config.json` instead.
+  The worker must be able to reach
   `API_CALLBACK_URL`; the API must be able to reach `WORKER_URL`. Check
   `http://<worker>:3001/health` shows `state: "ok"` before playing anything.
 
@@ -534,8 +540,10 @@ cloudflared tunnel --url http://localhost:3001
 This prints a temporary `https://<random>.trycloudflare.com` URL. Set that
 as `WORKER_URL` on the API side. It stops working when you stop the command,
 and the address changes on every run. Anyone who has the URL can reach the
-worker's HTTP surface (job endpoints still require the `x-worker-secret`
-header; `/health` is public), so treat quick tunnels as temporary.
+worker's HTTP surface, so treat quick tunnels as temporary. A public tunnel
+exposes the worker's `/health` endpoint without authentication; job
+operations (`POST /process`, `GET /status/:id`) still require the shared
+secret (`WORKER_SECRET`).
 
 Named tunnel, for regular use (needs a domain on Cloudflare):
 

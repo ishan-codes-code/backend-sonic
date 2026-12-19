@@ -49,7 +49,10 @@ On Termux hosts the user now chooses which process(es) a device runs:
   terminal, no flag/env, and no saved choice, the installer fails telling
   the user to set `SERVICES=...` and rerun.
 - The choice persists in `data/services` (next to `data/config.json`),
-  written on every install run, so reruns, `--reconfigure`, updates, and the
+  written only after the chosen services started and their health checks
+  passed (the installer already passes the choice to `run.sh` directly for
+  the current run), so a failed or interrupted install leaves a previously
+  saved choice unchanged. Reruns, `--reconfigure`, updates, and the
   generated Termux:Boot script keep it without asking again. Rerunning with
   `--services=...` or `SERVICES=...` changes it. `BACKEND_BRANCH` now
   defaults to `split-worker`, and every curl URL the installer prints is
@@ -62,8 +65,11 @@ On Termux hosts the user now chooses which process(es) a device runs:
   supervisor-PID/`ps` ownership check are unchanged and work with one
   service. Per-service restart/backoff (2 s) is unchanged.
 - Installer health checks and final output follow the choice: API health
-  (`:3000`) only for API/both, worker health (`:3001`, with a
-  `waiting-for-config` warning instead of failure) only for worker/both,
+  (`:3000`) only for API/both, worker health on the effective `WORKER_PORT`
+  (resolved from the environment, then `$REPO/.env`, then
+  `data/config.json`, default `3001`; the response must carry the worker's
+  `state` field, and `waiting-for-config` warns instead of failing) only
+  for worker/both,
   setup-token/LAN lines only when the API runs, started-services summary
   with only those services' log paths, and a next-step message for
   single-service choices naming `WORKER_URL`, the shared `WORKER_SECRET`,

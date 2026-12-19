@@ -268,7 +268,9 @@ re-asks on invalid input, reading from `/dev/tty`). Skip the prompt with
 `SERVICES=api|worker|both` or `--services=...`; any other value is rejected,
 and with no terminal and no saved choice the installer fails telling you to
 set `SERVICES=...` and rerun. The choice is saved in `data/services` next
-to `data/config.json`, so reruns, `--reconfigure`, and updates keep it;
+to `data/config.json` — only after the chosen services started and their
+health checks passed, so a failed or interrupted install leaves a previously
+saved choice unchanged — and reruns, `--reconfigure`, and updates keep it;
 rerun with `--services=...` or `SERVICES=...` to change it. The generated
 Termux:Boot script relies on the same saved file (`scripts/run.sh` reads it
 when no argument or `SERVICES` is given).
@@ -282,8 +284,11 @@ message), then supervises only the chosen services via
 work with one service running exactly as with two. The worker uses its
 in-memory queue and waits for database connectivity; no separate queue
 service is required. Final output names the services started and only
-their log paths, and checks the matching health endpoint (`:3000` API,
-`:3001` worker — a worker reporting `waiting-for-config` warns instead of
+their log paths, and checks the matching health endpoint (`:3000` API;
+worker on its effective `WORKER_PORT` — resolved from the environment,
+then `.env`, then `data/config.json`, default `3001` — requiring the
+worker's `state` health field so an API answering on that port cannot pass
+as the worker; a worker reporting `waiting-for-config` warns instead of
 failing). For API/both choices use the printed LAN URL and one-time setup
 token in the mobile app. If setup is incomplete and no token is printed,
 rerun the installer with `--reconfigure` to generate a new token (it also

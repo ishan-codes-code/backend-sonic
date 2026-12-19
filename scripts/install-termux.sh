@@ -14,6 +14,27 @@ run_step() {
   "$@" </dev/null || fail_step "$description"
 }
 
+# Effective worker port, mirroring the app's config precedence for this key:
+# real environment, then $REPO/.env, then data/config.json, else 3001.
+# Prints only the port number; missing files or keys fall back silently.
+resolve_worker_port() {
+  local port=''
+  if [[ -n "${WORKER_PORT:-}" ]]; then
+    port="$WORKER_PORT"
+  elif [[ -f "$REPO/.env" ]]; then
+    port="$(sed -n 's/^[[:space:]]*WORKER_PORT[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$REPO/.env" | tail -n 1)"
+  fi
+  if [[ -z "$port" && -f "$REPO/data/config.json" ]]; then
+    port="$(node -e 'try { const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (c.WORKER_PORT != null) process.stdout.write(String(c.WORKER_PORT)); } catch {}' "$REPO/data/config.json" 2>/dev/null || true)"
+  fi
+  port="$(printf '%s' "$port" | tr -d "\"'[:space:]")"
+  if [[ "$port" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$port"
+  else
+    printf '3001\n'
+  fi
+}
+
 main() {
 set -euo pipefail
 
@@ -72,7 +93,7 @@ if [[ -z "$SERVICES_CHOICE" && -f "$SERVICES_FILE" ]]; then
 fi
 
 if [[ -z "$SERVICES_CHOICE" ]]; then
-  if ! exec 3</dev/tty 2>/dev/null; then
+  if ! { exec 3</dev/tty; } 2>/dev/null; then
     fail_step 'No terminal is available to ask which services to run. Rerun this installer interactively, or set SERVICES=api, SERVICES=worker, or SERVICES=both and rerun.'
   fi
   exec 3<&-
@@ -129,12 +150,6 @@ else
   run_step 'Updating backend-sonic' bash -c 'cd "$1" && git fetch origin "$2" && git checkout "$2" && git pull --ff-only' _ "$REPO" "$BACKEND_BRANCH"
 fi
 
-# Persist the choice now so reruns, --reconfigure, updates, and the boot
-# script keep it without asking again. Rerun with --services=... or
-# SERVICES=... to change it.
-mkdir -p "$REPO/data"
-printf '%s\n' "$SERVICES_CHOICE" >"$SERVICES_FILE"
-
 if [[ "$RECONFIGURE" -eq 1 ]]; then
   # Services are stopped here, so removing the stored hash is safe. The API
   # generates and prints a new setup token on its next start.
@@ -159,7 +174,7 @@ SETUP_SCRIPT="$REPO/dist/scripts/setup-database.js"
 if [[ "$RECONFIGURE" -eq 0 ]] && node "$SETUP_SCRIPT" --check; then
   printf 'Database is already configured; skipping database setup.\n'
 else
-  if ! exec 3</dev/tty 2>/dev/null; then
+  if ! { exec 3</dev/tty; } 2>/dev/null; then
     fail_step 'No terminal is available for the database prompt. Rerun this installer interactively or set DATABASE_URL before installing.'
   fi
   exec 3<&-
@@ -240,12 +255,16 @@ if [[ "$SERVICES_CHOICE" == 'api' || "$SERVICES_CHOICE" == 'both' ]]; then
   fi
 fi
 
+WORKER_PORT_EFFECTIVE="$(resolve_worker_port)"
 if [[ "$SERVICES_CHOICE" == 'worker' || "$SERVICES_CHOICE" == 'both' ]]; then
   WORKER_READY=0
   worker_health_body=''
   for _ in {1..20}; do
-    worker_health_body="$(curl -fsS --max-time 8 http://127.0.0.1:3001/health 2>/dev/null || true)"
-    if [[ "$worker_health_body" == *'"app":"sonic-backend"'* ]]; then
+    worker_health_body="$(curl -fsS --max-time 8 "http://127.0.0.1:$WORKER_PORT_EFFECTIVE/health" 2>/dev/null || true)"
+    # The worker's /health carries a "state" field the API's does not, so an
+    # API (or anything else) answering on this port cannot pass as the
+    # worker. "waiting-for-config" still counts as started (warned below).
+    if [[ "$worker_health_body" == *'"app":"sonic-backend"'* && "$worker_health_body" == *'"state":"'* ]]; then
       WORKER_READY=1
       break
     fi
@@ -258,6 +277,14 @@ if [[ "$SERVICES_CHOICE" == 'worker' || "$SERVICES_CHOICE" == 'both' ]]; then
     printf 'Note: the worker is waiting for DATABASE_URL, WORKER_SECRET, and database connectivity (see the next-step message below).\n'
   fi
 fi
+
+# Persist the choice only now that the chosen services started and every
+# health check above passed, so a failed or interrupted install never
+# changes a previously saved choice. (This run already passed the choice
+# to run.sh directly; the file serves reruns, --reconfigure, updates, and
+# the boot script. Rerun with --services=... or SERVICES=... to change it.)
+mkdir -p "$REPO/data"
+printf '%s\n' "$SERVICES_CHOICE" >"$SERVICES_FILE"
 
 LAN_IP=''
 if [[ "$SERVICES_CHOICE" != 'worker' ]]; then
@@ -327,10 +354,10 @@ if [[ "$SERVICES_CHOICE" == 'worker' ]]; then
   printf '\nNext step: run the API on another machine (cloud host, PC, or Termux) with\n'
   printf 'the same DATABASE_URL and the same WORKER_SECRET as this worker. On the\n'
   printf 'API side, set WORKER_URL to this worker address (for example\n'
-  printf 'http://<this-device-address>:3001) and API_CALLBACK_URL to the API callback\n'
+  printf 'http://<this-device-address>:%s) and API_CALLBACK_URL to the API callback\n' "$WORKER_PORT_EFFECTIVE"
   printf 'address this worker can reach, for example\n'
   printf 'http://<api-host>:3000/song/worker-callback. Worker health on this device:\n'
-  printf 'http://127.0.0.1:3001/health\n'
+  printf 'http://127.0.0.1:%s/health\n' "$WORKER_PORT_EFFECTIVE"
 fi
 }
 
