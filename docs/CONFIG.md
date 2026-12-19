@@ -39,6 +39,15 @@ The API keys are `PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 in `data/config.json` or the environment are ignored when the config loads,
 so they do not block startup.
 
+`API_CALLBACK_URL` is the exception: it is read by the API from the process
+environment (including `.env`) at job dispatch time
+(`src/modules/song/song-jobs.service.ts`) and is not one of the runtime
+config keys above, so it cannot be saved in `data/config.json` or set
+through setup. Unset, the callback sent to the worker is
+`http://localhost:3000/song/worker-callback` — only correct when both
+processes share a host. On split hosts set it to an address the worker can
+reach, ending in `/song/worker-callback`.
+
 `YTDLP_COOKIES_PATH` points at a Netscape-format cookies file used to
 authenticate yt-dlp downloads (this is what clears "Sign in to confirm
 you're not a bot" and HTTP 429 responses). Render secret files work: the file
@@ -72,7 +81,8 @@ saved value.
 
 The worker keys are `WORKER_PORT`, `DATABASE_URL`, `STORAGE_MODE`,
 `WORKER_SECRET`, `WORKER_CORS_ORIGIN`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`,
-`R2_SECRET_KEY`, and `R2_BUCKET`. Both the API and the worker use the saved
+`R2_SECRET_KEY`, and `R2_BUCKET`, plus `YTDLP_COOKIES_PATH` and
+`YTDLP_PROXY` for downloads (see above). Both the API and the worker use the saved
 mode after setup: the API restarts after every config save, and the worker
 restarts (under the supervisor) whenever any saved key except `WORKER_SECRET`
 changes, which includes `STORAGE_MODE`.
@@ -112,6 +122,11 @@ performs no migration and no data movement: content available under the new
 mode keeps working, and anything missing under local mode is re-downloaded on
 demand. There is no storage switching UI, song migration, phone storage, or
 web page in scope.
+
+Split-host caveat: local mode resolves `~/songs` on each process's own host
+(the worker writes there, the API serves from there). API and worker on
+different machines therefore do not share local files — use `r2` mode for
+split hosts and reserve `local` for both processes on one host.
 
 ## Admin song storage
 
@@ -243,17 +258,39 @@ environment variables so they survive restarts.
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/split-worker/scripts/install-termux.sh | bash
 ```
 
-The installer installs dependencies, builds, then supervises the API and
-worker. The worker uses its in-memory queue and waits for database connectivity;
-no separate queue service is required. Use the printed LAN URL and one-time
-setup token in the mobile app. If setup is incomplete and no token is printed,
+`BACKEND_BRANCH` defaults to `split-worker` on this branch, and every curl
+URL the installer prints is built from it. The installer first asks which
+services this device should run (`1` API only, `2` worker only, `3` both;
+re-asks on invalid input, reading from `/dev/tty`). Skip the prompt with
+`SERVICES=api|worker|both` or `--services=...`; any other value is rejected,
+and with no terminal and no saved choice the installer fails telling you to
+set `SERVICES=...` and rerun. The choice is saved in `data/services` next
+to `data/config.json`, so reruns, `--reconfigure`, and updates keep it;
+rerun with `--services=...` or `SERVICES=...` to change it. The generated
+Termux:Boot script relies on the same saved file (`scripts/run.sh` reads it
+when no argument or `SERVICES` is given).
+
+The installer installs dependencies (yt-dlp only when the worker runs;
+skipped for API-only), builds, prompts for `DATABASE_URL` for every choice
+(both processes need it; no other secrets are prompted — API keys come from
+the app setup wizard and `WORKER_SECRET` matching is printed as a next-step
+message), then supervises only the chosen services via
+`scripts/run.sh api|worker|both`. `run.sh stop` and its supervisor-PID check
+work with one service running exactly as with two. The worker uses its
+in-memory queue and waits for database connectivity; no separate queue
+service is required. Final output names the services started and only
+their log paths, and checks the matching health endpoint (`:3000` API,
+`:3001` worker — a worker reporting `waiting-for-config` warns instead of
+failing). For API/both choices use the printed LAN URL and one-time setup
+token in the mobile app. If setup is incomplete and no token is printed,
 rerun the installer with `--reconfigure` to generate a new token (it also
-re-prompts for the database URL). Install the Termux:Boot Android app and rerun
-the installer to configure startup after device reboot. Termux may require
-disabling battery optimization for reliable background operation.
+re-prompts for the database URL, and keeps the saved services choice).
+Install the Termux:Boot Android app and rerun the installer to configure
+startup after device reboot. Termux may require disabling battery
+optimization for reliable background operation.
 
 ## Health endpoint
 

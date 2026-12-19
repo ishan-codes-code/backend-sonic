@@ -36,6 +36,48 @@ The application runs as two distinct processes:
 1. **API Server**: Entry point in [src/apps/api/main.ts](/src/apps/api/main.ts). Handles HTTP traffic, authentication, and validation.
 2. **Background Worker**: Entry point in [src/apps/worker/main.ts](/src/apps/worker/main.ts). Receives HTTP processing requests and queues them in memory to prepare media.
 
+### Service selection (`scripts/install-termux.sh` + `scripts/run.sh`)
+
+On Termux hosts the user now chooses which process(es) a device runs:
+
+- The installer asks `1` API only / `2` worker only / `3` both (words also
+  accepted), reading from `/dev/tty` like the database prompt and re-asking
+  on invalid input. Only `DATABASE_URL` is ever prompted (both processes
+  need it); no other secrets are prompted. The choice can be supplied up
+  front with `SERVICES=api|worker|both` or `--services=...` (either form),
+  validated before anything installs; any other value is rejected. With no
+  terminal, no flag/env, and no saved choice, the installer fails telling
+  the user to set `SERVICES=...` and rerun.
+- The choice persists in `data/services` (next to `data/config.json`),
+  written on every install run, so reruns, `--reconfigure`, updates, and the
+  generated Termux:Boot script keep it without asking again. Rerunning with
+  `--services=...` or `SERVICES=...` changes it. `BACKEND_BRANCH` now
+  defaults to `split-worker`, and every curl URL the installer prints is
+  built from it. yt-dlp installation is skipped for API-only devices.
+- `run.sh` accepts the same selection as a positional argument,
+  `--services=...`/`--services VALUE`, or `SERVICES`, falling back to
+  `data/services` and finally to `both` (historical default; invalid values
+  in any source fail before anything starts). It starts only the chosen
+  service loop(s) and waits only on started PIDs; `stop` and the
+  supervisor-PID/`ps` ownership check are unchanged and work with one
+  service. Per-service restart/backoff (2 s) is unchanged.
+- Installer health checks and final output follow the choice: API health
+  (`:3000`) only for API/both, worker health (`:3001`, with a
+  `waiting-for-config` warning instead of failure) only for worker/both,
+  setup-token/LAN lines only when the API runs, started-services summary
+  with only those services' log paths, and a next-step message for
+  single-service choices naming `WORKER_URL`, the shared `WORKER_SECRET`,
+  and `API_CALLBACK_URL` (API-side env, default
+  `http://localhost:3000/song/worker-callback`; see `docs/CONFIG.md`).
+- Docs for this branch were rewritten to match: `README.md` is now a
+  split-service self-host guide (best-effort notice pointing at
+  `release/v4` for the supported single-service setup; app named
+  "Sonic Music"), `docs/CONFIG.md` updated in place, `.env.example` added
+  and `.env.api.example`/`.env.worker.example` aligned to placeholders-only
+  (`REPLACE_WITH_...`, optional keys commented), `LICENSE` (MIT) added with
+  `"license": "MIT"` in `package.json` and the root entry of
+  `package-lock.json`.
+
 ### Worker Docker Image
 
 `Dockerfile.worker` builds the worker as a Docker service (Render):

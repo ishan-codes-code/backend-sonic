@@ -5,7 +5,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.local/bin:$PATH"
 LOG_DIR="$ROOT/logs"
 PID_FILE="$LOG_DIR/supervisor.pid"
+SERVICES_FILE="$ROOT/data/services"
 mkdir -p "$LOG_DIR"
+
+usage() {
+  printf 'Usage: %s [api|worker|both|--services=api|--services api] [stop]\n' "$0" >&2
+  printf 'Services can also be selected with SERVICES=api|worker|both, or saved\n' >&2
+  printf 'by the Termux installer in data/services.\n' >&2
+}
 
 if [[ "${1:-}" == "stop" ]]; then
   if [[ -f "$PID_FILE" ]]; then
@@ -30,6 +37,62 @@ if [[ "${1:-}" == "stop" ]]; then
     rm -f "$PID_FILE"
   fi
   exit 0
+fi
+
+# Which services to run: --services flag or positional argument wins, then
+# SERVICES, then the installer's saved choice in data/services, then both
+# (the historical default when nothing else says otherwise).
+SELECTED_SERVICES="${SERVICES:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    api | worker | both)
+      SELECTED_SERVICES="$1"
+      shift
+      ;;
+    --services=*)
+      SELECTED_SERVICES="${1#--services=}"
+      shift
+      ;;
+    --services)
+      if [[ $# -lt 2 ]]; then
+        printf '--services needs a value: api, worker, or both.\n' >&2
+        usage
+        exit 1
+      fi
+      SELECTED_SERVICES="$2"
+      shift 2
+      ;;
+    *)
+      printf 'Unknown argument: %s\n' "$1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+case "$SELECTED_SERVICES" in
+  api | worker | both | '') ;;
+  *)
+    printf 'Invalid services value "%s": expected api, worker, or both.\n' "$SELECTED_SERVICES" >&2
+    usage
+    exit 1
+    ;;
+esac
+
+if [[ -z "$SELECTED_SERVICES" && -f "$SERVICES_FILE" ]]; then
+  SELECTED_SERVICES="$(tr -d '[:space:]' <"$SERVICES_FILE")"
+  case "$SELECTED_SERVICES" in
+    api | worker | both) ;;
+    *)
+      printf 'Saved services choice in %s is invalid ("%s"): expected api, worker, or both.\n' "$SERVICES_FILE" "$SELECTED_SERVICES" >&2
+      printf 'Fix the file or rerun with --services=api, --services=worker, or --services=both.\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+
+if [[ -z "$SELECTED_SERVICES" ]]; then
+  SELECTED_SERVICES="both"
 fi
 
 cd "$ROOT"
@@ -64,18 +127,35 @@ run_service() {
   done
 }
 
-run_service api dist/apps/api/main.js &
-api_pid=$!
-run_service worker dist/apps/worker/main.js &
-worker_pid=$!
+service_pids=()
+start_service() {
+  run_service "$1" "$2" &
+  service_pids+=("$!")
+}
+
+case "$SELECTED_SERVICES" in
+  api)
+    start_service api dist/apps/api/main.js
+    ;;
+  worker)
+    start_service worker dist/apps/worker/main.js
+    ;;
+  both)
+    start_service api dist/apps/api/main.js
+    start_service worker dist/apps/worker/main.js
+    ;;
+esac
 printf '%s\n' "$$" >"$PID_FILE"
+printf 'Starting services: %s\n' "$SELECTED_SERVICES"
 
 stop_children() {
   trap - EXIT INT TERM
-  kill "$api_pid" "$worker_pid" 2>/dev/null || true
-  wait "$api_pid" "$worker_pid" 2>/dev/null || true
+  if [[ ${#service_pids[@]} -gt 0 ]]; then
+    kill "${service_pids[@]}" 2>/dev/null || true
+    wait "${service_pids[@]}" 2>/dev/null || true
+  fi
   rm -f "$PID_FILE"
 }
 trap stop_children EXIT INT TERM
 
-wait "$api_pid" "$worker_pid"
+wait "${service_pids[@]}"
