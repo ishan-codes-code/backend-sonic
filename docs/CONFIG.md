@@ -56,7 +56,10 @@ with the folder. When unset, `<working directory>/cookies.txt` is used when
 present. A missing or unreadable explicitly-configured file only logs a
 warning (never the file contents) and the download proceeds without cookies.
 `YTDLP_PROXY` (optional) is passed to yt-dlp as `--proxy`; its credentials
-are redacted from every log and error, including the yt-dlp stderr tail. The
+are redacted from every log and error, including the yt-dlp stderr tail.
+Percent-encode special characters in the proxy password (for example `@`,
+`:`, `/`, `?`, `#` as `%40`, `%3A`, `%2F`, `%3F`, `%23`); unencoded ones may
+not be redacted from logs. The
 proxy URL itself is passed in yt-dlp's process arguments, so anyone who can
 list processes on the host (`ps`, `/proc/<pid>/cmdline`) can see its
 credentials; on shared hosts prefer a credential-free proxy URL, for example
@@ -67,7 +70,11 @@ without values. Unset variables behave exactly as before (Termux).
 `STORAGE_MODE` is `"local"` or `"r2"`, settable through `POST /setup/config`
 or as an environment override like any other key. A missing or blank value
 means `"r2"`; any other value is rejected by setup (and, when it arrives via
-the environment, keeps setup required until fixed).
+the environment, keeps setup required until fixed). A `STORAGE_MODE` set in
+the environment or `.env` is locked, so the admin storage switch in the app
+cannot change it; to switch from the app, leave `STORAGE_MODE` unset and
+choose it in the setup wizard (and, after setup, with the admin storage
+switch).
 
 Setup is complete only when every mode-required key is set and non-blank.
 In `r2` mode: `DATABASE_URL`, `R2_ACCOUNT_ID` (or legacy
@@ -257,12 +264,11 @@ should provide secrets as environment variables so they survive restarts.
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/refactor/single-service/scripts/install-termux.sh | BACKEND_BRANCH=refactor/single-service bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
 ```
 
 The installer clones the branch named by `BACKEND_BRANCH` (default
-`release/v4`); the command above sets it to the single-service branch so
-the installer and the checkout match.
+`release/v4`); set `BACKEND_BRANCH` only to use a different branch.
 
 The installer installs dependencies, builds, then supervises the API.
 The API runs its in-memory download queue and waits for database

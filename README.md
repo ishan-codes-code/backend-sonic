@@ -42,7 +42,8 @@ You need three things before you start:
   [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
   create or select a project, enable **YouTube Data API v3** in the API
   Library, then create a key under **Credentials > Create credentials >
-  API key**.
+  API key**. You can enter the key in the app's setup wizard (section 5),
+  or set `YOUTUBE_API_KEY` in `.env` instead.
 - **The Sonic Jam app**, from [github.com/ishan-codes-code/sonic-jam](https://github.com/ishan-codes-code/sonic-jam).
 
 The Termux and Docker paths below install everything else (Node.js, FFmpeg,
@@ -53,12 +54,11 @@ Python, yt-dlp). The plain npm path needs them installed beforehand.
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/refactor/single-service/scripts/install-termux.sh | BACKEND_BRANCH=refactor/single-service bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
 ```
 
-The installer clones this single-service branch into `~/backend-sonic`. It
-honors the `BACKEND_BRANCH` variable (default `release/v4`), so the command
-above sets it explicitly to keep the checkout and the installer in step.
+The installer clones the `release/v4` branch into `~/backend-sonic`
+(its default; set `BACKEND_BRANCH` only to use a different branch).
 
 What it asks and does:
 
@@ -103,7 +103,7 @@ issue a new setup token when setup is incomplete and no token is in the
 log, rerun it with `--reconfigure`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/refactor/single-service/scripts/install-termux.sh | BACKEND_BRANCH=refactor/single-service bash -s -- --reconfigure
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash -s -- --reconfigure
 ```
 
 ## 4. Quick start: PC or server
@@ -111,14 +111,15 @@ curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/refa
 ### Docker
 
 ```sh
-git clone --branch refactor/single-service https://github.com/ishan-codes-code/backend-sonic.git
+git clone --branch release/v4 https://github.com/ishan-codes-code/backend-sonic.git
 cd backend-sonic
 cp .env.example .env
 ```
 
-Edit `.env` and set at least `DATABASE_URL`, `STORAGE_MODE=local`, and
-`YOUTUBE_API_KEY` (see sections 6 and 7). The copied `.env.example` ships
-with only those three keys active; every other key is commented out.
+Edit `.env` and set `DATABASE_URL` and `STORAGE_MODE=local` (see sections
+6 and 7). The copied `.env.example` ships with only those two keys active;
+every other key is commented out. `YOUTUBE_API_KEY` can be entered in the
+app's setup wizard, or set in `.env` instead (uncomment its line).
 Remove or comment out any key you do not use: a blank active value still
 counts as set for some keys and can block setup. Leave the JWT secrets
 unset so the service generates them on first boot, or set each one to a
@@ -166,7 +167,7 @@ You need Node.js 22.19 or newer (the bundled `undici` 8 requires it), plus
 FFmpeg, Python 3, and yt-dlp available on `PATH`.
 
 ```sh
-git clone --branch refactor/single-service https://github.com/ishan-codes-code/backend-sonic.git
+git clone --branch release/v4 https://github.com/ishan-codes-code/backend-sonic.git
 cd backend-sonic
 cp .env.example .env
 npm ci
@@ -236,7 +237,7 @@ set anywhere.
 | `PORT` | Listen port | Default `3000` |
 | `DATABASE_URL` | Neon Postgres connection URL | Required |
 | `STORAGE_MODE` | `local` or `r2` | Unset means `r2`; set `local` explicitly for local files |
-| `YOUTUBE_API_KEY` | YouTube Data API v3 key | Required |
+| `YOUTUBE_API_KEY` | YouTube Data API v3 key | Required; enter in the setup wizard or set in `.env` |
 | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Login token signing | Auto-generated if unset |
 | `JWT_PLAYBACK_SECRET` | Playback token signing | Required for `r2`; auto-generated for `local` if omitted |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`, `R2_BUCKET` | Cloudflare R2 storage | Required for `r2` only |
@@ -275,6 +276,12 @@ separately; this repository does not install or configure it.
 
 Switching `STORAGE_MODE` does not move any files. Content that is missing
 under local mode is downloaded again on demand.
+
+If `STORAGE_MODE` is set in the environment or in `.env`, it is locked, so
+the admin storage switch in the app cannot change it (the copied
+`.env.example` sets `STORAGE_MODE=local`, which locks it). To switch from
+the app, leave `STORAGE_MODE` unset and choose it in the setup wizard
+(and, after setup, with the admin storage switch).
 
 ## 8. Using it outside your network
 
@@ -341,8 +348,11 @@ Two optional settings help:
   and proxy are configured (`yt-dlp auth: cookies ..., proxy ...`),
   without values.
 - **Proxy.** Set `YTDLP_PROXY` to a proxy URL (for example
-  `http://user:pass@host:port`) to route yt-dlp through it. Credentials
-  in the proxy URL are redacted from all logs and errors.
+  `http://user:pass@host:port`) to route yt-dlp through it. Percent-encode
+  special characters in the proxy password (for example `@`, `:`, `/`,
+  `?`, `#` as `%40`, `%3A`, `%2F`, `%3F`, `%23`); unencoded ones may not be
+  redacted from logs. Credentials in the proxy URL are redacted from all
+  logs and errors.
 
 ## 10. Hosting on a cloud service
 
@@ -356,13 +366,14 @@ comes back configured. The keys are:
 PORT=3000
 DATABASE_URL=postgresql://...
 STORAGE_MODE=local
-# JWT_ACCESS_SECRET=
-# JWT_REFRESH_SECRET=
-# JWT_HISTORY_SECRET=
+# Required on hosts that wipe their disk. Generate each with: openssl rand -hex 48
+JWT_ACCESS_SECRET=REPLACE_WITH_openssl_rand_hex_48
+JWT_REFRESH_SECRET=REPLACE_WITH_openssl_rand_hex_48
+JWT_HISTORY_SECRET=REPLACE_WITH_openssl_rand_hex_48
 JWT_ACCESS_EXPIRES_IN=15m
 JWT_REFRESH_EXPIRES_IN=30d
 # JWT_PLAYBACK_SECRET=
-YOUTUBE_API_KEY=
+#YOUTUBE_API_KEY=
 WORKER_STREAM_SECRET=
 WORKER_STREAM_URL=
 SONIC_WEB_URL=
@@ -385,15 +396,18 @@ NODE_ENV=production
 Fill in the values your storage mode needs (section 6). Remove or
 comment out every key you do not use: a blank active value still counts
 as set for some keys (for example a blank `JWT_PLAYBACK_SECRET` in local
-mode) and can block setup or override saved values. Leave the JWT
-secrets unset so the service generates them, or set each one to a long
-random value, for example with `openssl rand -hex 48`. Two consequences
-of a wiped disk to plan for:
+mode) and can block setup or override saved values. On a host that wipes
+its disk, set `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and
+`JWT_HISTORY_SECRET` to fixed random values (generate each one with
+`openssl rand -hex 48`); unset secrets are regenerated on every restart
+and log everyone out. `YOUTUBE_API_KEY` can be entered in the app's
+setup wizard, or set here instead (uncomment its line and fill it in);
+leave it commented out if you use the wizard, since a blank active value
+counts as set and blocks the wizard. Two consequences of a wiped disk to
+plan for:
 
 - The setup token lives in `data/`, so after a wipe the service prints a
   new one in the logs at boot. Grab the new token from the fresh log.
-  Likewise, any JWT secret you leave unset is regenerated, which ends
-  existing sessions.
 - Local-mode song files are gone after a wipe and will be downloaded
   again on demand. On hosts without a persistent disk, prefer `r2` mode,
   or attach persistent storage for `data/` and `~/songs`.
@@ -467,7 +481,7 @@ Check `GET /health` and the service logs first. Common problems:
 ## 12. Split API and worker (best effort)
 
 The single service in this document is the supported setup. A separate
-branch, `split-worker`, keeps the older arrangement with the API and the
+branch, [`split-worker`](https://github.com/ishan-codes-code/backend-sonic/tree/split-worker), keeps the older arrangement with the API and the
 download worker as separate processes, for people who want downloads on
 a different machine than the API. That branch is best effort: it is not
 kept in step with the single-service version, so it may miss features and

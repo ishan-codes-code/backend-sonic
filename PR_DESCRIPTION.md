@@ -48,7 +48,7 @@ The application runs as one process:
 ### Install documentation
 
 - `README.md` is the public self-host guide (requirements, Termux/Docker/npm quick starts, first-time app setup, configuration summary, storage modes, Cloudflare Tunnel, YouTube blocking, cloud hosting, updates/backups/troubleshooting, development). Keep it in step with `scripts/install-termux.sh`, `scripts/run.sh`, the `Dockerfile`, and `docs/CONFIG.md`; do not re-add framework template text.
-- The Termux one-liner fetches the installer from the single-service branch and sets `BACKEND_BRANCH` to match (the installer otherwise defaults to cloning `release/v4`).
+- The Termux one-liner fetches the installer from `release/v4`, which is also the installer's default clone branch (`BACKEND_BRANCH` can override it).
 - Configuration precedence is process environment > `.env` > `data/config.json` > defaults; keys present via environment or `.env` are environment-locked. The full key list and per-mode setup requirements live in `docs/CONFIG.md`.
 
 ### Module Layout
