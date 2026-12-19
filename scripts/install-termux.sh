@@ -74,7 +74,7 @@ SETUP_SCRIPT="$REPO/dist/scripts/setup-database.js"
 if [[ "$RECONFIGURE" -eq 0 ]] && node "$SETUP_SCRIPT" --check; then
   printf 'Database is already configured; skipping database setup.\n'
 else
-  if ! exec 3</dev/tty 2>/dev/null; then
+  if ! { exec 3</dev/tty; } 2>/dev/null; then
     fail_step 'No terminal is available for the database prompt. Rerun this installer interactively or set DATABASE_URL before installing.'
   fi
   exec 3<&-
