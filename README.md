@@ -366,9 +366,10 @@ comes back configured. The keys are:
 PORT=3000
 DATABASE_URL=postgresql://...
 STORAGE_MODE=local
-JWT_ACCESS_SECRET=
-JWT_REFRESH_SECRET=
-JWT_HISTORY_SECRET=
+# Required on hosts that wipe their disk. Generate each with: openssl rand -hex 48
+JWT_ACCESS_SECRET=REPLACE_WITH_openssl_rand_hex_48
+JWT_REFRESH_SECRET=REPLACE_WITH_openssl_rand_hex_48
+JWT_HISTORY_SECRET=REPLACE_WITH_openssl_rand_hex_48
 JWT_ACCESS_EXPIRES_IN=15m
 JWT_REFRESH_EXPIRES_IN=30d
 # JWT_PLAYBACK_SECRET=
