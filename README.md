@@ -524,3 +524,5 @@ This backend is for personal use, run by you, for your own app instance.
 Only download content you have the rights to download. Respect the
 rights of the creators and rights holders of anything you store or play
 through this service.
+
+License: MIT — see [LICENSE](LICENSE).
