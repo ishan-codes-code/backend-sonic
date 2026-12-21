@@ -5,10 +5,10 @@ the download worker run as **two separate processes**, and you choose where
 each one runs.
 
 > **Best effort branch.** `split-worker` keeps the older two-process
-> arrangement. It is not kept in step with `main` / `release/v4`, so it may
+> arrangement. It is not kept in step with `main`, so it may
 > miss features and fixes from the single-service version. For the supported
 > single-service setup, use the
-> [`release/v4` branch](https://github.com/ishan-codes-code/backend-sonic/tree/release/v4)
+> [`main` branch](https://github.com/ishan-codes-code/backend-sonic/tree/main)
 > instead.
 
 ## Contents

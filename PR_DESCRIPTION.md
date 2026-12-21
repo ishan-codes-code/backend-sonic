@@ -77,7 +77,7 @@ On Termux hosts the user now chooses which process(es) a device runs:
   `http://localhost:3000/song/worker-callback`; see `docs/CONFIG.md`).
 - Docs for this branch were rewritten to match: `README.md` is now a
   split-service self-host guide (best-effort notice pointing at
-  `release/v4` for the supported single-service setup; app named
+  `main` for the supported single-service setup; app named
   "Sonic Music"), `docs/CONFIG.md` updated in place, `.env.example` added
   and `.env.api.example`/`.env.worker.example` aligned to placeholders-only
   (`REPLACE_WITH_...`, optional keys commented), `LICENSE` (MIT) added with
