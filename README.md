@@ -251,6 +251,11 @@ npm run db:push
 npm run build
 ```
 
+On npm hosts with `NODE_ENV=production` (for example Render, for both the
+API and the worker), the build command must be
+`npm ci --include=dev && npm run build`, because TypeScript is a dev
+dependency — a plain `npm ci` there omits it and the build fails.
+
 ### API host (npm)
 
 Copy the API template and set at least `DATABASE_URL` and `WORKER_URL`
