@@ -416,6 +416,11 @@ plan for:
   again on demand. On hosts without a persistent disk, prefer `r2` mode,
   or attach persistent storage for `data/` and `~/songs`.
 
+If the host uses a plain npm build (not Docker) and sets
+`NODE_ENV=production` (as in the example above), the build command must be
+`npm ci --include=dev && npm run build`. TypeScript is a dev dependency, so a
+plain `npm ci` under `NODE_ENV=production` omits it and `npm run build` fails.
+
 Downloads run inside the API process (yt-dlp and FFmpeg run as its child
 processes). Instances with only 512 MB of memory have run out of memory
 during downloads; give the service more memory than that.
