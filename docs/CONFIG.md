@@ -264,11 +264,11 @@ should provide secrets as environment variables so they survive restarts.
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/main/scripts/install-termux.sh | bash
 ```
 
 The installer clones the branch named by `BACKEND_BRANCH` (default
-`release/v4`); set `BACKEND_BRANCH` only to use a different branch.
+`main`); set `BACKEND_BRANCH` only to use a different branch.
 
 The installer installs dependencies, builds, then supervises the API.
 The API runs its in-memory download queue and waits for database

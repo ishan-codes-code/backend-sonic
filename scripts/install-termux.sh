@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
-BACKEND_BRANCH="${BACKEND_BRANCH:-release/v4}"
+BACKEND_BRANCH="${BACKEND_BRANCH:-main}"
 
 fail_step() {
   printf 'Failed: %s\n' "$1" >&2

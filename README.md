@@ -15,7 +15,7 @@ Self-hosted backend for the Sonic Jam app. One service runs the API and song dow
 - [9. YouTube blocking downloads](#9-youtube-blocking-downloads)
 - [10. Hosting on a cloud service](#10-hosting-on-a-cloud-service)
 - [11. Updating, backups, and troubleshooting](#11-updating-backups-and-troubleshooting)
-- [12. Split API and worker (best effort)](#12-split-api-and-worker-best-effort)
+- [12. Separate API and worker (split-worker branch)](#12-separate-api-and-worker-split-worker-branch)
 - [13. Development](#13-development)
 - [14. Notes](#14-notes)
 
@@ -30,6 +30,10 @@ the audio with yt-dlp, converts it with FFmpeg, and stores the file. Accounts,
 playlists, and listening history are stored in a Neon Postgres database.
 
 There is no separate worker process to install or keep running.
+
+**Note:** This setup runs the API and downloads as one service. To run
+them separately, see
+[section 12](#12-separate-api-and-worker-split-worker-branch).
 
 ## 2. Requirements
 
@@ -54,10 +58,10 @@ Python, yt-dlp). The plain npm path needs them installed beforehand.
 In Termux, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/main/scripts/install-termux.sh | bash
 ```
 
-The installer clones the `release/v4` branch into `~/backend-sonic`
+The installer clones the `main` branch into `~/backend-sonic`
 (its default; set `BACKEND_BRANCH` only to use a different branch).
 
 What it asks and does:
@@ -103,7 +107,7 @@ issue a new setup token when setup is incomplete and no token is in the
 log, rerun it with `--reconfigure`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/release/v4/scripts/install-termux.sh | bash -s -- --reconfigure
+curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/main/scripts/install-termux.sh | bash -s -- --reconfigure
 ```
 
 ## 4. Quick start: PC or server
@@ -111,7 +115,7 @@ curl -fsSL https://raw.githubusercontent.com/ishan-codes-code/backend-sonic/rele
 ### Docker
 
 ```sh
-git clone --branch release/v4 https://github.com/ishan-codes-code/backend-sonic.git
+git clone https://github.com/ishan-codes-code/backend-sonic.git
 cd backend-sonic
 cp .env.example .env
 ```
@@ -167,7 +171,7 @@ You need Node.js 22.19 or newer (the bundled `undici` 8 requires it), plus
 FFmpeg, Python 3, and yt-dlp available on `PATH`.
 
 ```sh
-git clone --branch release/v4 https://github.com/ishan-codes-code/backend-sonic.git
+git clone https://github.com/ishan-codes-code/backend-sonic.git
 cd backend-sonic
 cp .env.example .env
 npm ci
@@ -478,14 +482,28 @@ Check `GET /health` and the service logs first. Common problems:
   starts. Retry; on slow connections or small instances, expect
   occasional timeouts.
 
-## 12. Split API and worker (best effort)
+## 12. Separate API and worker (split-worker branch)
 
-The single service in this document is the supported setup. A separate
-branch, [`split-worker`](https://github.com/ishan-codes-code/backend-sonic/tree/split-worker), keeps the older arrangement with the API and the
-download worker as separate processes, for people who want downloads on
-a different machine than the API. That branch is best effort: it is not
-kept in step with the single-service version, so it may miss features and
-fixes, and you should expect to port changes yourself.
+The single service in this document is the supported setup. On the
+separate `split-worker` branch the API and the download worker run as
+two processes, and they can run on different machines — for example,
+the API on a cloud host and the worker on Termux or a home PC, where
+downloads come from a home network.
+
+Both processes need the same `DATABASE_URL` and the same
+`WORKER_SECRET`. On separate machines, set `WORKER_URL` (on the API, so
+it can reach the worker) and `API_CALLBACK_URL` (on the API, so the
+worker can reach back) accordingly; on one machine the defaults already
+work.
+
+Separate machines need `r2` storage. Local mode stores files on the
+host that runs the service, so it works only with both processes on one
+machine.
+
+For install steps, see the
+[README on the `split-worker` branch](https://github.com/ishan-codes-code/backend-sonic/blob/split-worker/README.md).
+That branch is best effort: it is not kept in step with `main`, and it
+may miss features and fixes, so expect to port changes yourself.
 
 ## 13. Development
 
