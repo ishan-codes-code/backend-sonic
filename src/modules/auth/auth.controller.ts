@@ -29,6 +29,12 @@ export class AuthController {
     return this.authService.refresh(refreshDto);
   }
 
+  @Post('history-token')
+  @UseGuards(JwtAuthGuard)
+  async createHistoryToken(@GetCurrentUser() user: any) {
+    return this.authService.createHistoryToken(user?.id, user?.sessionId);
+  }
+
   @Post('logout')
   @UseGuards(JwtAuthGuard)
   async logout(@Body() refreshDto: RefreshDto) {
@@ -54,6 +60,7 @@ export class AuthController {
         id: user.id,
         name: user.name,
         email: user.email,
+        role: user.role,
         createdAt: user.createdAt,
         favoritesPlaylistId: user.favoritesPlaylistId
       },

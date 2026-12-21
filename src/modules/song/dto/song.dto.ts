@@ -1,10 +1,11 @@
 import { Transform } from 'class-transformer';
 import {
-  IsEnum,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
+  MaxLength,
   Validate,
   ValidationArguments,
   ValidatorConstraint,
@@ -20,7 +21,9 @@ class PlaySongPayloadShape implements ValidatorConstraintInterface {
       dto.trackName,
       dto.artistName,
       dto.externalId,
-      dto.lastfmId,
+      dto.trackKey,
+      dto.youtubeId,
+      dto.albumName,
       dto.duration,
       dto.image,
     ];
@@ -33,12 +36,14 @@ class PlaySongPayloadShape implements ValidatorConstraintInterface {
     return (
       hasValue(dto.trackName) &&
       hasValue(dto.artistName) &&
-      (hasValue(dto.externalId) || hasValue(dto.lastfmId))
+      (hasValue(dto.externalId) ||
+        hasValue(dto.trackKey) ||
+        hasValue(dto.youtubeId))
     );
   }
 
   defaultMessage() {
-    return 'Provide either { songId } or { trackName, artistName, and at least one of externalId or lastfmId }';
+    return 'Provide either { songId } or { trackName, artistName, and at least one of externalId, trackKey or youtubeId }';
   }
 }
 
@@ -71,7 +76,7 @@ export class PlaySongDto {
   @Transform(({ value }) => value?.trim())
   @IsNotEmpty()
   @IsString()
-  lastfmId?: string;
+  trackKey?: string;
 
   @IsOptional()
   @IsNumber()
@@ -83,6 +88,18 @@ export class PlaySongDto {
   @IsString()
   image?: string;
 
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(300)
+  albumName?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Matches(/^[A-Za-z0-9_-]{11}$/)
+  youtubeId?: string;
+
   @Validate(PlaySongPayloadShape)
   private readonly payloadShape?: never;
 }
@@ -92,15 +109,9 @@ function hasValue(value: unknown): boolean {
 }
 
 
-export class WorkerCallbackDto {
+export class CorrectSongDto {
   @IsString()
   @IsNotEmpty()
-  youtubeId!: string;
-
-  @IsEnum(['completed', 'failed'])
-  status!: 'completed' | 'failed';
-
-  @IsOptional()
-  @IsString()
-  error?: string;
+  @MaxLength(300)
+  url!: string;
 }

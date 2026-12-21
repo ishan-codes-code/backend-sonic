@@ -2,13 +2,13 @@ import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { PlaySongDto } from './dto/song.dto';
 import { PlayResponseDto, ResolvedPlayableSong, Song, toSongDto } from './dto/play-response.dto';
 import { SongCatalogService } from './song-catalog.service';
-import { SongJobsService } from './song-jobs.service';
-import { WorkerCallbackDto } from './dto/song.dto';
+import { ProcessJobData, SongJobsService } from './song-jobs.service';
 import { SongStreamService } from './song-stream.service';
 import { YoutubeResolverService } from '../youtube/youtube-resolver.service';
 import { normalizeString } from '../../shared/utils/string.utils';
 import { ArtistService } from './artist.service';
 import { splitArtists } from '../../shared/utils/artist.utils';
+import { extractYoutubeId } from '../../shared/utils/youtube-url.util';
 
 @Injectable()
 export class SongsService {
@@ -28,7 +28,11 @@ export class SongsService {
     return { url: streamUrl };
   }
 
-  async play(dto: PlaySongDto): Promise<PlayResponseDto> {
+  /**
+   * Resolve a play request. `apiBaseUrl` is the per-request API base used for
+   * local-mode stream URLs; it is ignored in r2 mode.
+   */
+  async play(dto: PlaySongDto, apiBaseUrl?: string): Promise<PlayResponseDto> {
     const resolved = await this.resolvePlayableSong(dto);
 
     // ── CASE 1: Direct by songId ─────────────────────────────────────────────
@@ -37,17 +41,19 @@ export class SongsService {
       if (!song) {
         throw new HttpException('Song not found', HttpStatus.NOT_FOUND);
       }
-      return { type: 'ready', song: toSongDto(song) };
+      return this.toReadyOrReDownload(song, apiBaseUrl);
     }
 
     // ── CASE 2: Found in DB ──────────────────────────────────────────────────
     if (resolved.type === 'existing') {
       const song = resolved.song;
-      return { type: 'ready', song: toSongDto(song) };
+      return this.toReadyOrReDownload(song, apiBaseUrl);
     }
 
     // ── CASE 3: Newly resolved from YouTube ─────────────────────────────────
     if (resolved.type === 'resolved') {
+      // A new play request always retries: clear any old failure first.
+      this.songJobsService.clearFailure(resolved.data.youtubeId);
       const job = await this.songJobsService.createProcessJob(resolved.data);
       return { type: 'job', jobId: job.youtubeId };
     }
@@ -55,15 +61,111 @@ export class SongsService {
     throw new Error('Invalid play state');
   }
 
-  async getJobStatus(jobId: string) {
-    return this.songJobsService.getJobStatus(jobId);
+  async getJobStatus(jobId: string, apiBaseUrl?: string) {
+    return this.songJobsService.getJobStatus(jobId, apiBaseUrl);
   }
 
-  handleWorkerCallback(dto: WorkerCallbackDto): void {
-    this.songJobsService.handleWorkerCallback(dto);
+  /**
+   * User correction: "this is the wrong song, use this YouTube link". The
+   * SAME row keeps its id (playlists/history intact); the download processor
+   * downloads the new video and swaps youtube_id/r2_key/duration/match_source
+   * on it.
+   */
+  async correctSong(
+    songId: string,
+    url: string,
+  ): Promise<
+    { changed: false } | { changed: true; type: 'job'; jobId: string }
+  > {
+    const youtubeId = extractYoutubeId(url);
+    if (!youtubeId) {
+      throw new HttpException(
+        "That doesn't look like a YouTube link.",
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const song = await this.songCatalogService.findById(songId);
+    if (!song) {
+      throw new HttpException('Song not found', HttpStatus.NOT_FOUND);
+    }
+
+    if (song.youtubeId === youtubeId) {
+      return { changed: false };
+    }
+
+    const other = await this.songCatalogService.findByYoutubeId(youtubeId);
+    if (other) {
+      throw new HttpException(
+        {
+          message: 'Another song already uses this video.',
+          existingSongId: other.id,
+        },
+        HttpStatus.CONFLICT,
+      );
+    }
+
+    const job = await this.songJobsService.createReplaceJob(song, youtubeId);
+    return { changed: true, type: 'job', jobId: job.youtubeId };
   }
 
   // ─── Private helpers ─────────────────────────────────────────────────────
+
+  /**
+   * A database row alone never means ready: the storage file must exist
+   * (~/songs file in local mode, R2 object otherwise), otherwise a new
+   * download is started and a job is returned. A storage check failure
+   * becomes a 503 and starts no download.
+   */
+  private async toReadyOrReDownload(
+    song: Song,
+    apiBaseUrl?: string,
+  ): Promise<PlayResponseDto> {
+    let exists: boolean;
+    try {
+      exists = await this.songStreamService.songFileExists(song.r2Key);
+    } catch (err) {
+      this.logger.error(
+        `Storage check failed for youtubeId=${song.youtubeId}`,
+        err instanceof Error ? err.message : err,
+      );
+      throw new HttpException(
+        'Storage is temporarily unavailable. Please try again later.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    if (exists) {
+      return { type: 'ready', song: toSongDto(song, apiBaseUrl) };
+    }
+
+    this.logger.log(
+      `Storage file missing for youtubeId=${song.youtubeId}; starting a new download.`,
+    );
+    // A new play request always retries: clear any old failure first.
+    this.songJobsService.clearFailure(song.youtubeId);
+    const job = await this.songJobsService.createProcessJob(
+      this.rebuildJobData(song),
+    );
+    return { type: 'job', jobId: job.youtubeId };
+  }
+
+  /** Rebuild job data from a stored song row for re-downloads. */
+  private rebuildJobData(song: Song): ProcessJobData {
+    const artistName = (song.artists ?? []).map((a) => a.name).join(', ');
+    return {
+      youtubeId: song.youtubeId,
+      trackName: song.trackName,
+      artistName,
+      normalizedTrackName: song.normalizedTrackName,
+      normalizedArtistName: normalizeString(artistName),
+      youtubeTitle: song.youtubeTitle ?? song.trackName,
+      image: song.image ?? null,
+      externalId: song.externalId ?? undefined,
+      trackKey: song.trackKey ?? undefined,
+      albumName: song.albumName ?? undefined,
+    };
+  }
 
   /**
    * Synchronizes metadata (IDs, images, names, artists) for an existing song record.
@@ -80,8 +182,8 @@ export class SongsService {
     if (!existing.externalId && dto.externalId) {
       updateData.externalId = dto.externalId;
     }
-    if (!existing.lastfmId && dto.lastfmId) {
-      updateData.lastfmId = dto.lastfmId;
+    if (!existing.trackKey && dto.trackKey) {
+      updateData.trackKey = dto.trackKey;
     }
 
     // 2. Sync Image if missing or mismatch
@@ -141,11 +243,26 @@ export class SongsService {
     const incomingNames = splitArtists(dto.artistName!);
     const normalizedPrimaryArtistName = normalizeString(incomingNames[0]);
 
+    // Path A2: youtubeId hint — direct lookup unless the id previously
+    // downloaded the wrong audio (then the hint is ignored below). A hit
+    // returns the stored row as is; hint metadata is never synced into it.
+    if (
+      dto.youtubeId &&
+      !this.songJobsService.getMismatchedIds().has(dto.youtubeId)
+    ) {
+      const existingByYoutubeId = await this.songCatalogService.findByYoutubeId(
+        dto.youtubeId,
+      );
+      if (existingByYoutubeId) {
+        return { type: 'existing', song: existingByYoutubeId };
+      }
+    }
+
     // Path B: external ID dedup lookup
     const existingByExternalId =
-      await this.songCatalogService.findByExternalOrLastfmId(
+      await this.songCatalogService.findByExternalOrTrackKey(
         dto.externalId,
-        dto.lastfmId,
+        dto.trackKey,
       );
 
     if (existingByExternalId) {
@@ -154,22 +271,20 @@ export class SongsService {
     }
 
 
-    // Path C: normalized dedup lookup
-    const existing = await this.songCatalogService.findByNormalizedTrackArtist(
-      normalizedTrackName,
-      normalizedPrimaryArtistName,
-    );
+    // Path C: normalized dedup lookup (skipped when either key is empty —
+    // an empty key would match unrelated rows).
+    if (normalizedTrackName && normalizedPrimaryArtistName) {
+      const existing =
+        await this.songCatalogService.findByNormalizedTrackArtist(
+          normalizedTrackName,
+          normalizedPrimaryArtistName,
+        );
 
-    if (existing) {
-      await this.syncSongMetadata(existing, dto, normalizedTrackName);
-      return { type: 'existing', song: existing };
+      if (existing) {
+        await this.syncSongMetadata(existing, dto, normalizedTrackName);
+        return { type: 'existing', song: existing };
+      }
     }
-
-    // 🛡️ Shield: Check if this specific query has failed before to save YouTube Quota
-    await this.songJobsService.checkFailedJobByNames(
-      normalizedTrackName,
-      normalizedArtistName,
-    );
 
     // 🛡️ Shield: Check if we have the resolved YouTube metadata cached in a busy job (saves 100 quota units)
     const cachedBusyJob = this.songJobsService.getBusyJobByNames(
@@ -184,9 +299,38 @@ export class SongsService {
     }
 
     // Path D: resolve via YouTube, then insert stub record
+    const saneDuration = toSaneDuration(dto.duration);
+    const mismatchedIds = this.songJobsService.getMismatchedIds();
+
+    // A usable youtubeId hint skips the resolver entirely.
+    if (dto.youtubeId && !mismatchedIds.has(dto.youtubeId)) {
+      return {
+        type: 'resolved',
+        data: {
+          youtubeId: dto.youtubeId,
+          trackName: dto.trackName!,
+          artistName: dto.artistName!,
+          normalizedTrackName,
+          normalizedArtistName,
+          youtubeTitle: dto.trackName!,
+          image: dto.image ?? null,
+          externalId: dto.externalId,
+          trackKey: dto.trackKey,
+          albumName: dto.albumName ?? undefined,
+          sourceDuration: saneDuration,
+          matchSource: 'ytm_hint',
+        },
+      };
+    }
+
     const ytSong = await this.youtubeResolverService.resolveFromTrackAndArtist(
       dto.trackName!,
       dto.artistName!,
+      {
+        expectedDurationSec: saneDuration,
+        albumName: dto.albumName,
+        excludeYoutubeIds: mismatchedIds,
+      },
     );
 
     // Dedup by youtubeId before inserting
@@ -209,8 +353,33 @@ export class SongsService {
         youtubeTitle: ytSong.youtubeTitle,
         image: dto.image ?? null,
         externalId: dto.externalId,
-        lastfmId: dto.lastfmId,
+        trackKey: dto.trackKey,
+        albumName: dto.albumName ?? ytSong.albumName ?? undefined,
+        sourceDuration: saneDuration ?? toWholeSeconds(ytSong.duration),
+        matchSource: ytSong.matchSource,
       },
     };
   }
+}
+
+/**
+ * The app currently sends bad durations; only a plausible song length is
+ * trusted as the expected duration for matching and safety checks.
+ * Always whole seconds: the value is the in-memory expected length carried
+ * on the job for the post-download duration check.
+ */
+function toSaneDuration(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 30 &&
+    value <= 1200
+    ? Math.round(value)
+    : undefined;
+}
+
+/** Whole seconds or undefined; guards non-YTM/truncated duration sources. */
+function toWholeSeconds(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(value)
+    : undefined;
 }

@@ -1,0 +1,1 @@
+ALTER TABLE "songs" RENAME COLUMN "lastfm_id" TO "track_key";

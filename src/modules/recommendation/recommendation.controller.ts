@@ -19,6 +19,7 @@ export class RecommendationController {
     return this.recommendationService.getRecommendationsForUser(
       user.id,
       query.limit ?? 20,
+      query.seedSongId,
     );
   }
 }

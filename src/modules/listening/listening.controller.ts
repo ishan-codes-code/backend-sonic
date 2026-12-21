@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Post, Query, UseGuards, Delete, Param } from '@nestjs/common';
 import { ListeningService } from './listening.service';
 import { JwtAuthGuard } from '../../infrastructure/common/guards/jwt-auth.guard';
+import { ProgressSyncAuthGuard } from '../../infrastructure/common/guards/progress-sync-auth.guard';
 import { GetCurrentUser } from '../../infrastructure/common/decorators/get-current-user.decorator';
 import { GetHistoryQueryDto, ProgressSyncDto } from './dto/listening.dto';
 import { TasteSignalDto } from './dto/taste-signal.dto';
@@ -35,7 +36,7 @@ export interface ListeningEvent {
 export class ListeningController {
   constructor(private readonly listeningService: ListeningService) { }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(ProgressSyncAuthGuard)
   @Post('progress-sync')
   async progressSync(@GetCurrentUser() user: any, @Body() dto: ProgressSyncDto) {
     return this.listeningService.syncProgress(user.id, dto);

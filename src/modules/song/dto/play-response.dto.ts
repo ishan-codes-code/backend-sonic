@@ -1,5 +1,7 @@
 import { InferSelectModel } from 'drizzle-orm';
 import { songs, artists } from '../../../infrastructure/database/schema';
+import { loadRuntimeConfig } from '../../../infrastructure/config/runtime-config';
+import { getStorageMode } from '../../../infrastructure/config/setup-requirements';
 
 export type Artist = InferSelectModel<typeof artists>;
 export type Song = InferSelectModel<typeof songs> & { artists?: Artist[] };
@@ -18,15 +20,38 @@ export interface SongDto {
   duration: number;
   image: string | null;
   externalId: string | null;
-  lastfmId: string | null;
+  trackKey: string | null;
   youtubeId: string;
   artists: ArtistDto[];
   createdAt: Date;
   streamUrl: string;
 }
 
-export function toSongDto(song: Song): SongDto {
-  const workerStreamUrl = process.env.WORKER_STREAM_URL || 'http://127.0.0.1:8787';
+/**
+ * Build the client-facing song DTO.
+ *
+ * In r2 mode the stream URL points at the configured worker stream base. In
+ * local mode it points at `<apiBaseUrl>/stream/<youtubeId>`, where the API
+ * base is derived per request from the request the phone used (see
+ * stream-base.ts) and must be supplied by the caller. Local stream URLs are
+ * never cached across requests.
+ */
+export function toSongDto(song: Song, apiBaseUrl?: string): SongDto {
+  const config = loadRuntimeConfig();
+  const mode = getStorageMode(config) ?? 'r2';
+  let streamUrl: string;
+  if (mode === 'local') {
+    if (!apiBaseUrl) {
+      throw new Error(
+        'Local storage mode requires the request API base URL to build streamUrl.',
+      );
+    }
+    streamUrl = `${apiBaseUrl.replace(/\/+$/, '')}/stream/${song.youtubeId}`;
+  } else {
+    const workerStreamUrl =
+      config.WORKER_STREAM_URL || 'http://127.0.0.1:8787';
+    streamUrl = `${workerStreamUrl}/stream/${song.youtubeId}`;
+  }
   return {
     id: song.id,
     trackName: song.trackName,
@@ -34,19 +59,19 @@ export function toSongDto(song: Song): SongDto {
     duration: song.duration,
     image: song.image ?? null,
     externalId: song.externalId ?? null,
-    lastfmId: song.lastfmId ?? null,
+    trackKey: song.trackKey ?? null,
     youtubeId: song.youtubeId,
     artists: (song.artists ?? []).map((a) => ({ id: a.id, name: a.name })),
     createdAt: song.createdAt,
-    streamUrl: `${workerStreamUrl}/stream/${song.youtubeId}`,
+    streamUrl,
   };
 }
 
 // ── Play response union ───────────────────────────────────────────────────────
 
 /**
- * `ready`  — song is in R2. `songId` is the stable ID the client should use
- *            to stream via  GET /song/:id  (which presigns & redirects).
+ * `ready`  — song content is available (R2 object or local file). The client
+ *            streams `song.streamUrl` with the `playbackToken` bearer token.
  * `job`    — song is being processed. Poll GET /song/job/:jobId for status.
  */
 export type PlayResponseDto =
@@ -71,6 +96,9 @@ export type ResolvedPlayableSong =
       duration?: number;
       image?: string | null;
       externalId?: string;
-      lastfmId?: string;
+      trackKey?: string;
+      albumName?: string;
+      sourceDuration?: number;
+      matchSource?: 'ytm_hint' | 'ytm_search' | 'data_api' | 'user_correction';
     };
   };

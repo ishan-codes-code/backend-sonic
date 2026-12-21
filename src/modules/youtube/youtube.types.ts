@@ -16,4 +16,12 @@ export interface ResolvedYoutubeSong {
   normalizedTrackName: string;
   normalizedArtistName: string;
   duration?: number;
+  albumName?: string;
+  matchSource: 'ytm_search' | 'data_api';
+}
+
+export interface ResolveFromTrackAndArtistOpts {
+  expectedDurationSec?: number;
+  albumName?: string;
+  excludeYoutubeIds?: Set<string>;
 }

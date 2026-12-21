@@ -1,5 +1,5 @@
 import { Injectable, Inject } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import * as schema from '../../infrastructure/database/schema';
 import { DRIZZLE_PROVIDER } from '../../infrastructure/database/database.module';
@@ -29,6 +29,25 @@ export class AuthSessionsService {
 
   async delete(id: string) {
     await this.db.delete(schema.sessions).where(eq(schema.sessions.id, id));
+  }
+
+  async updateHashIfMatches(
+    id: string,
+    oldHash: string,
+    newHash: string,
+    expiresAt: Date,
+  ): Promise<boolean> {
+    const updated = await this.db
+      .update(schema.sessions)
+      .set({ refreshTokenHash: newHash, expiresAt })
+      .where(
+        and(
+          eq(schema.sessions.id, id),
+          eq(schema.sessions.refreshTokenHash, oldHash),
+        ),
+      )
+      .returning();
+    return updated.length > 0;
   }
 
   async deleteAllForUser(userId: string) {
